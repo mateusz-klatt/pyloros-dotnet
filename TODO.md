@@ -9,13 +9,17 @@
 # Windows loader (pyloros.dll)
 
 Threat: another local account, or a sandbox with write access to the directory,
-replaces or plants a DLL between the check and `NativeLibrary.Load`, or next to our DLL.
+replaces or plants a DLL between the check and the load, or next to our DLL.
 
-1. Paths. The application passes an explicit full path. Never extract to `%TEMP%` by
-   default: it can carry non-inherited Modify ACEs for foreign SIDs (seen on a fleet
-   host). If extraction is ever added, create the directory with a protected DACL
-   (TokenUser, SYSTEM, Administrators; OI+CI), not inherited from its parent, and check
-   it with the rules below like any other directory.
+1. Paths. The application passes an explicit full path.
+   - Refuse UNC paths and the `\\?\`, `\\.\` and `\??\` prefixes, as core #121 does.
+   - Resolve the real path first: follow junctions and symlinks with
+     `FileSystemInfo.ResolveLinkTarget(returnFinalTarget: true)` for every component.
+     Check and load exactly that path.
+   - Never extract to `%TEMP%` by default: it can carry non-inherited Modify ACEs for
+     foreign SIDs (seen on a fleet host). If extraction is ever added, create the
+     directory with a protected DACL (TokenUser, SYSTEM, Administrators; OI+CI), not
+     inherited from its parent, and check it with the rules below.
 2. One handle, held across the load.
    - Open with `new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)`.
      While it is open, nobody can write, rename or delete the file. NTFS also refuses to
@@ -24,34 +28,49 @@ replaces or plants a DLL between the check and `NativeLibrary.Load`, or next to 
    - Compute the SHA-256 from this stream.
    - Load the library (step 7) while the stream is open. Close it only after the
      identity check in step 6.
-3. File ACL. Read it on the same handle with
-   `FileSystemAclExtensions.GetAccessControl(FileStream)`. The owner must be the current
-   user, SYSTEM or Administrators. No other SID may hold WriteData, AppendData, Delete,
-   ChangePermissions or TakeOwnership. Others may read, since the DLL is not secret.
-   Keep the same masks as core #116.
-4. Directory ACL. The same rules apply to the library directory. In addition, no
-   foreign SID may hold CreateFiles (ADD_FILE) or DeleteSubdirectoriesAndFiles
-   (DELETE_CHILD), because that would let it plant a dependency next to our DLL. Check
-   the parent chain up to the volume root for DELETE_CHILD and
-   ChangePermissions/TakeOwnership held by foreign SIDs.
-5. Fail closed. An unreadable ACL or an unknown ACE type means refusal. There is no
-   fallback to a weaker check.
+3. Trusted accounts, by SID only, never by name: the current user, SYSTEM
+   (S-1-5-18), Administrators (S-1-5-32-544) and TrustedInstaller
+   (S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464). TrustedInstaller owns
+   `C:\` and `C:\Program Files`.
+4. Rules on the raw descriptor.
+   - Read the descriptor from the open handle as a `RawSecurityDescriptor`, so that
+     unknown ACE types and a NULL DACL are visible.
+   - A NULL DACL, an unknown ACE type or any read error means refusal. There is no
+     fallback to a weaker check.
+   - Map GENERIC_* rights to file rights first. INHERIT_ONLY entries do not apply to
+     the object itself.
+5. File and directories.
+   - File: the owner must be a trusted account. No other SID may hold WriteData,
+     AppendData, Delete, ChangePermissions or TakeOwnership: core #120
+     `forbidden_other_public_mask`. Others may read, since the DLL is not secret.
+   - Directory and parent chain, up to the volume root: the owner must be a trusted
+     account, because an owner can change the ACL without a WRITE_DAC entry.
+   - On the library directory, foreign SIDs must not hold CreateFiles (ADD_FILE) or
+     DeleteSubdirectoriesAndFiles (DELETE_CHILD): either would let them plant a
+     dependency next to our DLL.
+   - On every directory in the chain, they must not hold Delete, DELETE_CHILD,
+     ChangePermissions or TakeOwnership.
 6. Identity after load.
-   - Get the module's path with `GetModuleFileNameW` on the HMODULE returned by
-     the load.
+   - Get the module's path with `GetModuleFileNameW` on the HMODULE from the load.
    - Compare volume serial + FileId (`GetFileInformationByHandleEx(FileIdInfo)`) of our
      open handle with those of the loaded module's file.
    - If a different `pyloros.dll` was already in the process, the load returns that
      one, and this check catches it.
    - A mismatch, or any Win32 error, means refusal for the process: free nothing that
      was not ours, cache the failure, and do not retry with another path.
-7. Load flags and dependencies. Load through `LoadLibraryExW(full path,
-   LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` (P/Invoke), not a
-   bare name. `pyloros.dll` imports only system DLLs (OpenSSL and the CRT linked
-   statically, as in pylorosctl). The packaging check verifies the import table.
+7. Load flags and dependencies.
+   - Load through `LoadLibraryExW(real path, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+     LOAD_LIBRARY_SEARCH_SYSTEM32)` (P/Invoke), never a bare name.
+   - `pyloros.dll` imports only system DLLs (OpenSSL and the CRT linked statically, as
+     in pylorosctl). The packaging check verifies the import table.
 8. Tests on a Windows runner, not on assumptions:
-   - a foreign-SID ACE with each forbidden right, on the file and on the directory;
+   - a foreign-SID ACE with each forbidden right, on the file, the directory and a
+     parent;
+   - a GENERIC_ALL-only ACE, an INHERIT_ONLY ACE, a NULL DACL and a foreign owner;
+   - an install under `Program Files` (TrustedInstaller) that must pass;
+   - a junction in the path, and UNC and `\\?\` paths, which must be refused;
    - a write and a rename attempted while the handle is open, both of which must fail;
    - an unreadable ACL;
    - a lookalike `pyloros.dll` loaded before ours, which the identity check must catch.
+
    The same rules hold for JIT and Native AOT.
