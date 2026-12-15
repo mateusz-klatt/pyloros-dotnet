@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Pyloros.Interop.Tests" />
+    <InternalsVisibleTo Include="Pyloros.AotSmoke" />
   </ItemGroup>
 </Project>
