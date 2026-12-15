@@ -6,6 +6,20 @@
 * Install the real NuGet package in a clean consumer on each RID and run JIT and
   Native AOT. Run against the real libpyloros, not only the fixture.
 
+# Managed client before the public API
+
+* Send polls and display acknowledgements through `AttemptHandle` only. Keep the
+  raw native calls inside that implementation so every client uses the ACK policy.
+* Validate each successful snapshot before exposing it. `Verified` must identify
+  an in-range account key and a single known profile that matches the key and the
+  request's allowed profiles. Reject unknown flag bits and nonzero reserved fields
+  as `ContractError`.
+* Require the no-key sentinel, zero profile, and zero flags for other states.
+  Treat an unknown state as `ContractError` and enforce a managed hard deadline
+  measured with a monotonic clock, as in the Java client.
+* Check the reported prompt lengths against the inline buffers before reading.
+  Keep the account, keys, and their referenced buffers pinned through `AttemptStart`.
+
 # Windows loader (pyloros.dll)
 
 Threat: another local account, or a sandbox with write access to the directory,
