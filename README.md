@@ -13,7 +13,7 @@ export PYLOROS_TEST_NATIVE_DIR="$PWD/build/native"
 mkdir -p TestResults
 results_dir=$(mktemp -d "$PWD/TestResults/run.XXXXXX")
 dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj \
-  -c Release --logger trx --results-directory "$results_dir" \
+  -c Release --filter 'Category=Mock' --logger trx --results-directory "$results_dir" \
   --settings tests/Pyloros.Interop.Tests/coverage.runsettings \
   --collect "XPlat Code Coverage"
 python3 scripts/check_coverage.py "$results_dir"
@@ -23,9 +23,14 @@ On Windows, configure the fixture with `cmake -S native -B build/native -A x64`,
 build it with `cmake --build build/native --config Release`, and set
 `PYLOROS_TEST_NATIVE_DIR` to the absolute path of `build/native/Release`.
 
-The tests cover required struct sizes and offsets, ABI rejection, and the
-ordinary native call sequence with 64-bit identifiers and `SafeHandle`
-disposal. The workflow retains TRX, OpenCover, and Cobertura files for the four
+The `Mock` tests cover struct sizes and offsets, ABI rejection, and the native
+call sequence with 64-bit identifiers and `SafeHandle` disposal. A verified
+result requires an acknowledgement that this binding saw succeed after the
+application displayed the prompt. The binding treats an earlier response as
+`EarlyResponse` by default. An explicit opt-in permits that response after a
+successful acknowledgement.
+
+The workflow retains TRX, OpenCover, and Cobertura files for the four
 target RIDs for three days. A separate `sonar` check rebuilds and tests the same
 commit on Linux x64 for `master` pushes and same-repository pull requests in
 `mateusz-klatt/pyloros-dotnet`. It submits OpenCover data, waits for the quality
@@ -41,9 +46,10 @@ does not fall below the initial measured baseline of 93/95 lines and 8/10
 branches. The matrix job and the Sonar job each use their own results directory
 and enforce the same baseline on the reports they produce.
 
-The fixture does not access a network, reader, certificate, or key. Packaging,
-hardware tests, and validation against the actual libpyloros belong to the SDK
-integration work.
+The `RealLibrary` test checks loading and ABI compatibility against a production
+build of libpyloros. Set `PYLOROS_REAL_NATIVE_LIBRARY` to the absolute path of
+that binary and select the test with `--filter 'Category=RealLibrary'`. The test
+skips when the variable is unset.
 
 Before publishing the SDK, verify library digests and trusted installation
 directories as part of the production loader contract. Install the actual NuGet
