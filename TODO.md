@@ -75,8 +75,11 @@ replaces or plants a DLL between the check and the load, or next to our DLL.
 7. Load flags and dependencies.
    - Load through `LoadLibraryExW(real path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)`
      (P/Invoke), never a bare name. LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR is not needed when
-     `pyloros.dll` imports only system DLLs. That is still to be checked on the import
-     table of the core #119 build; only `pylorosctl.exe` from rc.1 was checked.
+     `pyloros.dll` imports only system DLLs. That is a package requirement: the release
+     packaging check verifies the import table of the shipped `pyloros.dll` and stops
+     the release on failure. So far only `pylorosctl.exe` from rc.1 was checked, and
+     core #119 CI runs `SYSTEM_DLLS_ONLY` conditionally, so it proves nothing for the
+     final package.
    - `pyloros.dll` imports only system DLLs (OpenSSL and the CRT linked statically, as
      in pylorosctl). The packaging check verifies the import table.
 8. Tests on a Windows runner, not on assumptions:
