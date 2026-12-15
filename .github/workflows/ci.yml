@@ -57,6 +57,24 @@ jobs:
           cmake --build build/native --config Release
           "PYLOROS_TEST_NATIVE_DIR=$env:GITHUB_WORKSPACE/build/native/Release" >> $env:GITHUB_ENV
 
+      # The SDK's bundled VSTest rejects valid ARM64 results directories.
+      # Remove this override once the SDK includes microsoft/vstest#16698.
+      - name: Use VSTest 18.13.0 on Linux ARM64
+        if: matrix.rid == 'linux-arm64'
+        shell: bash
+        run: |
+          tools_dir=$(mktemp -d "$RUNNER_TEMP/vstest.XXXXXXXX")
+          archive="$tools_dir/microsoft.testplatform.cli.18.13.0.nupkg"
+          curl --fail --silent --show-error --retry 3 \
+            https://api.nuget.org/v3-flatcontainer/microsoft.testplatform.cli/18.13.0/microsoft.testplatform.cli.18.13.0.nupkg \
+            --output "$archive"
+          echo "91f293aeefb182d00d05ae301a69fd1d375b0a586e76bebc7023edef82ffd460  $archive" | sha256sum --check --strict
+          dotnet nuget verify --all "$archive"
+          unzip -q "$archive" 'contentFiles/any/net10.0/*' -d "$tools_dir"
+          console="$tools_dir/contentFiles/any/net10.0/vstest.console.dll"
+          test -f "$console"
+          echo "VSTestConsolePath=$console" >> "$GITHUB_ENV"
+
       - name: Run xUnit interop tests and collect coverage
         run: >-
           dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj
@@ -76,8 +94,8 @@ jobs:
           name: interop-${{ matrix.rid }}
           path: |
             ${{ env.RESULTS_DIR }}/**/*.trx
-            ${{ env.RESULTS_DIR }}/**/coverage.opencover.xml
-            ${{ env.RESULTS_DIR }}/**/coverage.cobertura.xml
+            ${{ env.RESULTS_DIR }}/*/coverage.opencover.xml
+            ${{ env.RESULTS_DIR }}/*/coverage.cobertura.xml
           if-no-files-found: error
           retention-days: 3
 
@@ -141,7 +159,7 @@ jobs:
             /d:sonar.qualitygate.wait=true \
             /d:sonar.qualitygate.timeout=300 \
             "/d:sonar.token=$SONAR_TOKEN" \
-            "/d:sonar.cs.opencover.reportsPaths=$RESULTS_DIR/**/coverage.opencover.xml"
+            "/d:sonar.cs.opencover.reportsPaths=$RESULTS_DIR/*/coverage.opencover.xml"
 
       - name: Run xUnit interop tests and collect coverage
         run: >-

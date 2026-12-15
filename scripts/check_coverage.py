@@ -15,7 +15,9 @@ def coverage_ratio(summary, covered_attribute, total_attribute):
 
 
 def check(results):
-    reports = sorted(results.rglob("coverage.opencover.xml"))
+    # Coverlet writes one report in a run directory. The TRX logger copies
+    # attachments into a separate, deeper In/<host> directory.
+    reports = sorted(results.glob("*/coverage.opencover.xml"))
     if len(reports) != 1:
         raise ValueError(f"expected one OpenCover report, found {len(reports)}")
     root = ET.parse(reports[0]).getroot()
