@@ -13,6 +13,35 @@ static bool client_live;
 static bool attempt_live;
 static pyloros_state_t state;
 
+#define SIZE_OF(type) ((int32_t)sizeof(type))
+#define OFFSET_OF(type, field) ((int32_t)offsetof(type, field))
+
+/* Test-only layout description in the order checked by InteropTests. */
+PYLOROS_API const int32_t *PYLOROS_CALL pyloros_test_layout(int32_t *count)
+{
+    static const int32_t layout[] = {
+        SIZE_OF(pyloros_bytes_v1), OFFSET_OF(pyloros_bytes_v1, data),
+        OFFSET_OF(pyloros_bytes_v1, size), OFFSET_OF(pyloros_bytes_v1, reserved),
+        SIZE_OF(pyloros_key_v1), OFFSET_OF(pyloros_key_v1, profile),
+        OFFSET_OF(pyloros_key_v1, reserved), OFFSET_OF(pyloros_key_v1, public_key_pem),
+        SIZE_OF(pyloros_start_v1), OFFSET_OF(pyloros_start_v1, struct_size),
+        OFFSET_OF(pyloros_start_v1, timeout_ms), OFFSET_OF(pyloros_start_v1, account_utf8),
+        OFFSET_OF(pyloros_start_v1, keys), OFFSET_OF(pyloros_start_v1, key_count),
+        OFFSET_OF(pyloros_start_v1, allowed_profiles),
+        SIZE_OF(pyloros_result_v1), OFFSET_OF(pyloros_result_v1, struct_size),
+        OFFSET_OF(pyloros_result_v1, state), OFFSET_OF(pyloros_result_v1, key_index),
+        OFFSET_OF(pyloros_result_v1, profile), OFFSET_OF(pyloros_result_v1, flags),
+        OFFSET_OF(pyloros_result_v1, reserved),
+        SIZE_OF(pyloros_prompt_v1), OFFSET_OF(pyloros_prompt_v1, struct_size),
+        OFFSET_OF(pyloros_prompt_v1, remaining_ms), OFFSET_OF(pyloros_prompt_v1, prompt_id),
+        OFFSET_OF(pyloros_prompt_v1, host_size), OFFSET_OF(pyloros_prompt_v1, code_size),
+        OFFSET_OF(pyloros_prompt_v1, server_dns), OFFSET_OF(pyloros_prompt_v1, comparison_code),
+        OFFSET_OF(pyloros_prompt_v1, reserved),
+    };
+    *count = (int32_t)(sizeof(layout) / sizeof(layout[0]));
+    return layout;
+}
+
 uint32_t PYLOROS_CALL pyloros_abi_version(void)
 {
     return FIXTURE_ABI_VERSION;

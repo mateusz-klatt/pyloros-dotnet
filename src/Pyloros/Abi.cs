@@ -5,9 +5,9 @@ using Microsoft.Win32.SafeHandles;
 namespace Pyloros;
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct Bytes
+internal struct Bytes
 {
-    public byte* Data;
+    public nint Data;
     public uint Size;
     public uint Reserved;
 }
@@ -21,12 +21,12 @@ internal struct Key
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct Start
+internal struct Start
 {
     public uint StructSize;
     public uint TimeoutMs;
     public Bytes Account;
-    public Key* Keys;
+    public nint Keys;
     public uint KeyCount;
     public uint AllowedProfiles;
 }
@@ -42,16 +42,28 @@ internal struct Result
     public uint Reserved;
 }
 
+[InlineArray(256)]
+internal struct PromptHost
+{
+    private byte _element0;
+}
+
+[InlineArray(12)]
+internal struct PromptCode
+{
+    private byte _element0;
+}
+
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct Prompt
+internal struct Prompt
 {
     public uint StructSize;
     public uint RemainingMs;
     public ulong Id;
     public uint HostSize;
     public uint CodeSize;
-    public fixed byte Host[256];
-    public fixed byte Code[12];
+    public PromptHost Host;
+    public PromptCode Code;
     public uint Reserved;
 }
 
@@ -71,10 +83,13 @@ internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
     protected override bool ReleaseHandle() => Native.AttemptRelease((nuint)handle) == 0;
 }
 
-internal static unsafe partial class Native
+internal static partial class Native
 {
     public const uint RequiredAbi = 0x0001_0000;
     private const string Library = "pyloros";
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint AbiVersionExport();
 
     public static void Register(string libraryPath)
     {
@@ -105,7 +120,7 @@ internal static unsafe partial class Native
             if (!NativeLibrary.TryGetExport(candidate, "pyloros_abi_version", out nint address))
                 throw new BadImageFormatException("Missing pyloros_abi_version export.");
 
-            uint version = ((delegate* unmanaged[Cdecl]<uint>)address)();
+            uint version = Marshal.GetDelegateForFunctionPointer<AbiVersionExport>(address)();
             if ((version >> 16) != (RequiredAbi >> 16) || (version & 0xffff) < (RequiredAbi & 0xffff))
                 throw new BadImageFormatException($"Incompatible Pyloros ABI 0x{version:X8}.");
 
@@ -122,9 +137,12 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial uint AbiVersion();
 
+    public static int ClientOpen(ReadOnlySpan<byte> path, out nuint client) =>
+        ClientOpenRemote(path, checked((uint)path.Length), out client);
+
     [LibraryImport(Library, EntryPoint = "pyloros_client_open_remote")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial int ClientOpen(byte* path, uint pathSize, out nuint client);
+    private static partial int ClientOpenRemote(ReadOnlySpan<byte> path, uint pathSize, out nuint client);
 
     [LibraryImport(Library, EntryPoint = "pyloros_attempt_start")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
