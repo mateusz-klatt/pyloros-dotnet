@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Decide which PR run to keep before platform tests can finish out of order.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
@@ -104,9 +109,6 @@ jobs:
     needs: interop
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    concurrency:
-      group: sonar-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
     env:
       RESULTS_DIR: TestResults/${{ github.run_id }}-${{ github.run_attempt }}-sonar
       SONAR_PROJECT_KEY: mateusz-klatt_pyloros-dotnet
