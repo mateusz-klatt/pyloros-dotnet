@@ -15,7 +15,10 @@ replaces or plants a DLL between the check and the load, or next to our DLL.
    - Refuse UNC paths and the `\\?\`, `\\.\` and `\??\` prefixes, as core #121 does.
    - Resolve the real path first: follow junctions and symlinks with
      `FileSystemInfo.ResolveLinkTarget(returnFinalTarget: true)` for every component.
-     Check and load exactly that path.
+     Check and load exactly that path. A junction to a trusted directory passes; one to
+     an untrusted directory is refused.
+   - Apply the UNC and prefix refusal again after resolution: a symlink can point to a
+     network share.
    - Never extract to `%TEMP%` by default: it can carry non-inherited Modify ACEs for
      foreign SIDs (seen on a fleet host). If extraction is ever added, create the
      directory with a protected DACL (TokenUser, SYSTEM, Administrators; OI+CI), not
@@ -26,14 +29,16 @@ replaces or plants a DLL between the check and the load, or next to our DLL.
      rename a directory above an open file. The image loader opens with share
      READ|DELETE, so it coexists with this handle.
    - Compute the SHA-256 from this stream.
+   - A successful open without write sharing also proves there is no live writable
+     mapping (checked on Windows 11; read-only and copy-on-write views do not block it).
    - Load the library (step 7) while the stream is open. Keep the stream open for the
      life of the module. Once it is closed, the mapped DLL can be renamed (the image
      loader shares DELETE), which unbinds the path from the checked file.
 3. Trusted accounts, by SID only, never by name: the current user, SYSTEM
    (S-1-5-18), Administrators (S-1-5-32-544) and TrustedInstaller
    (S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464). TrustedInstaller owns
-   `C:\` and `C:\Program Files`. **To check on Windows:** an install under
-   `Program Files` passes.
+   `C:\` and `C:\Program Files`. With TrustedInstaller trusted, `Program Files` passes
+   these rules (checked on Windows 11); without it, it would be refused.
 4. Rules on the raw descriptor.
    - Read the descriptor from the open handle as a `RawSecurityDescriptor`, so that
      unknown ACE types and a NULL DACL are visible.
@@ -61,20 +66,34 @@ replaces or plants a DLL between the check and the load, or next to our DLL.
      resolve to our module, not to the one found by name. Do this with
      `NativeLibrary.SetDllImportResolver`, which returns our HMODULE, as `Native.Register`
      does today.
-   - A mismatch, or any Win32 error, means refusal for the process: free nothing that
-     was not ours, cache the failure, and do not retry with another path.
+   - Retry rule, as in Java:
+     - a failure before the load (digest, ACL, path) can be retried with correct files;
+     - an inconsistency found after the load (identity, ABI) refuses permanently for
+       the process. Free nothing that was not ours, cache the failure, and do not
+       retry with another path.
+   - No part of the API is usable after a failed initialisation.
 7. Load flags and dependencies.
    - Load through `LoadLibraryExW(real path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)`
-     (P/Invoke), never a bare name. LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR is not needed,
-     because `pyloros.dll` imports only system DLLs (verified on Windows).
+     (P/Invoke), never a bare name. LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR is not needed when
+     `pyloros.dll` imports only system DLLs. That is a package requirement: the release
+     packaging check verifies the import table of the shipped `pyloros.dll` and stops
+     the release on failure. So far only `pylorosctl.exe` from rc.1 was checked, and
+     core #119 CI runs `SYSTEM_DLLS_ONLY` conditionally, so it proves nothing for the
+     final package.
    - `pyloros.dll` imports only system DLLs (OpenSSL and the CRT linked statically, as
      in pylorosctl). The packaging check verifies the import table.
 8. Tests on a Windows runner, not on assumptions:
    - a foreign-SID ACE with each forbidden right, on the file, the directory and a
      parent;
    - a GENERIC_ALL-only ACE, an INHERIT_ONLY ACE, a NULL DACL and a foreign owner;
-   - an install under `Program Files` (TrustedInstaller) that must pass;
-   - a junction in the path, and UNC and `\\?\` paths, which must be refused;
+   - an install under `Program Files` (TrustedInstaller) that must pass, created by an
+     elevated installer: CREATOR OWNER then maps to Administrators, as in a real install;
+   - a junction to a trusted directory (passes) and to an untrusted one (refused);
+   - UNC and `\\?\` paths, given directly and reached through a symlink, refused;
+   - a live `MemoryMappedFile` with ReadWrite access that makes the `FileShare.Read`
+     open fail;
+   - a failure before load followed by a successful retry, and an inconsistency after
+     load that refuses permanently;
    - a write and a rename attempted while the handle is open, both of which must fail;
    - an unreadable ACL;
    - a lookalike `pyloros.dll` loaded first: every call must still land in ours.
