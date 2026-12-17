@@ -79,3 +79,12 @@ Before publishing the SDK, verify library digests and trusted installation
 directories as part of the production loader contract. Install the actual NuGet
 package in a clean consumer on each target RID and run both JIT and Native AOT.
 Raise the coverage floor as the binding replaces this fixture consumer.
+
+## Releasing
+
+Opt-in NuGet packaging (`dotnet pack src/Pyloros/Pyloros.csproj -c Release -p:IsPackable=true`)
+is verified on every Linux CI run via `scripts/verify_nuget_package.py`, and
+manual NuGet.org releases use `.github/workflows/release.yml`
+(`environment: nuget-org`, default `dry_run=true`). See
+[docs/releasing.md](docs/releasing.md) for the one-time NuGet.org setup and
+release checklist.

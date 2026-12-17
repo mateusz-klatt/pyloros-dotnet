@@ -5,14 +5,41 @@
     <AssemblyName>Pyloros.Managed</AssemblyName>
     <RootNamespace>Pyloros</RootNamespace>
     <PackageId>Pyloros</PackageId>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <PackageVersion Condition="'$(PackageVersion)' == ''">0.1.0-preview.1</PackageVersion>
+    <Authors>Mateusz Klatt</Authors>
+    <Description>.NET 10 binding for the libpyloros remote client C ABI 1.0 (Native AOT compatible).</Description>
+    <PackageTags>pyloros;nfc;piv;emv;mtls;authentication;security;native-aot</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/mateusz-klatt/pyloros-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/mateusz-klatt/pyloros-dotnet.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <Deterministic>true</Deterministic>
+    <!-- Enable deterministic source-path mapping only when explicitly packing a NuGet release so
+         CI OpenCover coverage paths for SonarQube Cloud stay unchanged during normal dotnet test. -->
+    <ContinuousIntegrationBuild Condition="'$(IsPackable)' == 'true'">true</ContinuousIntegrationBuild>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <IsPackable>false</IsPackable>
+    <IsPackable Condition="'$(IsPackable)' == ''">false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Pyloros.Interop.Tests" />
     <InternalsVisibleTo Include="Pyloros.AotSmoke" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="" />
+    <None Include="../../NOTICE" Pack="true" PackagePath="" />
+    <None Include="../../THIRD_PARTY_NOTICES.md"
+          Condition="Exists('../../THIRD_PARTY_NOTICES.md')"
+          Pack="true"
+          PackagePath="" />
   </ItemGroup>
 </Project>
