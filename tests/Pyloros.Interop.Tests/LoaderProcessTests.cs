@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Loader;
 using System.Security.Cryptography;
 using Xunit;
 
@@ -7,6 +8,30 @@ namespace Pyloros.Interop.Tests;
 [Trait("Category", "Mock")]
 public sealed class LoaderProcessTests
 {
+    private delegate void LoadLibraryDelegate(string libraryPath, ReadOnlySpan<byte> expectedSha256);
+
+    [Fact]
+    public void LoadRejectsRelativePathsShortDigestsAndNonDefaultLoadContext()
+    {
+        byte[] digest = new byte[32];
+        Assert.Throws<ArgumentException>(() => PylorosNativeLibrary.Load("relative-pyloros", digest));
+        Assert.Throws<ArgumentException>(() => PylorosNativeLibrary.Load(Path.GetFullPath("pyloros.bin"), new byte[31]));
+
+        var isolated = new AssemblyLoadContext("pyloros-non-default-test", isCollectible: true);
+        try
+        {
+            var assembly = isolated.LoadFromAssemblyPath(typeof(PylorosNativeLibrary).Assembly.Location);
+            var loaderType = assembly.GetType(typeof(PylorosNativeLibrary).FullName!, throwOnError: true)!;
+            var load = loaderType.GetMethod(nameof(PylorosNativeLibrary.Load))!
+                .CreateDelegate<LoadLibraryDelegate>();
+            Assert.Throws<InvalidOperationException>(() => load(Path.GetFullPath("pyloros.bin"), digest));
+        }
+        finally
+        {
+            isolated.Unload();
+        }
+    }
+
     [Theory]
     [InlineData("digest-retry")]
     [InlineData("abi-refusal")]
@@ -95,6 +120,20 @@ internal static class LoaderProbe
                     Assert.Throws<InvalidDataException>(() => PylorosNativeLibrary.Load(compatible, wrongDigest));
                     PylorosNativeLibrary.Load(compatible, digest);
                     PylorosNativeLibrary.Load(compatible, digest);
+                    if (OperatingSystem.IsWindows())
+                        PylorosNativeLibrary.Load(compatible.ToUpperInvariant(), digest);
+                    string sameDigestCopy = Path.Combine(
+                        Path.GetDirectoryName(compatible)!, "copy-" + Path.GetFileName(compatible));
+                    File.Copy(compatible, sameDigestCopy);
+                    try
+                    {
+                        Assert.Throws<InvalidOperationException>(() => PylorosNativeLibrary.Load(sameDigestCopy, digest));
+                    }
+                    finally
+                    {
+                        File.Delete(sameDigestCopy);
+                    }
+                    Assert.Throws<InvalidOperationException>(() => Native.Register(compatible));
                     Assert.Throws<InvalidOperationException>(() => PylorosNativeLibrary.Load(compatible, wrongDigest));
                     using (PylorosClient.FromConfig(config))
                     {
