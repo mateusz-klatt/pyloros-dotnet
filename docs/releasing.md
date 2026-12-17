@@ -1,0 +1,45 @@
+# Releasing `Pyloros` to NuGet.org
+
+NuGet packaging is opt-in (`-p:IsPackable=true` on `src/Pyloros/Pyloros.csproj`)
+and releases are driven manually via `.github/workflows/release.yml`
+(`workflow_dispatch`). Default `dotnet test` / `dotnet build` workflows do not
+pack or push packages.
+
+## One-time owner setup
+
+1. **Reserve the `Pyloros` package ID prefix on NuGet.org**
+   - Sign in to [NuGet.org](https://www.nuget.org) and reserve the `Pyloros`
+     package ID prefix for your account/organization.
+   - Create a dedicated API key scoped strictly to `Pyloros` with **Push new
+     packages and package versions** permission and a finite expiration.
+
+2. **Configure the protected GitHub Environment `nuget-org`**
+   - In GitHub repository settings -> **Environments**, create `nuget-org`.
+   - Require manual reviewer approval (repository owner) and restrict deployment
+     refs to protected release branches/tags (`master` / `v*`).
+   - Add the required **Environment secret**:
+     - `NUGET_API_KEY` — scoped NuGet.org push API key
+   - Optional (only if using `sign_package=true` for NuGet author signing):
+     - `NUGET_SIGN_CERT_PFX_B64` — base64-encoded PKCS#12 (`.pfx`) code-signing certificate
+     - `NUGET_SIGN_CERT_PASSWORD` — password protecting the `.pfx` certificate
+
+## Release checklist
+
+1. **Run a dry-run package verification first**
+   - Dispatch **Release NuGet** (`.github/workflows/release.yml`) with
+     `ref=<target SHA or tag>`, `package_version=<SemVer>`, and `dry_run=true`
+     (default).
+   - Confirm full xUnit tests pass, `Pyloros.<version>.nupkg` and
+     `Pyloros.<version>.snupkg` pass `scripts/verify_nuget_package.py`
+     (`Apache-2.0`, `README.md`, `LICENSE`, `NOTICE`, zero leaked demo/tray/test
+     binaries), and inspect the uploaded dry-run artifact + `checksums.txt`.
+
+2. **Dispatch live NuGet.org push**
+   - Confirm `.NET CI` (4-RID interop + Native AOT + combined coverage + Sonar
+     `0/0`) is green on the exact release commit.
+   - Dispatch **Release NuGet** with `ref=<exact release commit SHA or tag>`,
+     `package_version=<SemVer>`, `dry_run=false`, and `sign_package=true|false`.
+   - Approve the `nuget-org` GitHub Environment gate.
+   - The workflow verifies SHA-256 digests and package contents again before
+     pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching
+     `.snupkg` symbol package) and records GitHub build provenance attestations.
