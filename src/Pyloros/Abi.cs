@@ -115,6 +115,8 @@ internal sealed partial class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
             int status = AttemptPoll(this, ref result);
             if (status != 0)
                 result = default;
+            else if (result.State < 0 || result.StructSize != (uint)Unsafe.SizeOf<Result>())
+                result = Refusal(result.StructSize, ContractError);
             else if (result.State == Verified)
             {
                 if (!acknowledged || (result.Flags & ~ResponseBeforeAck) != 0 || result.Reserved != 0)

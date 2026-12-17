@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -36,8 +37,13 @@ public sealed class PylorosClient : IDisposable
 
     /// <summary>Runs a remote authentication attempt and acknowledges the displayed prompt.</summary>
     /// <param name="request">Account key snapshot and profile policy.</param>
-    /// <param name="display">Complete after showing the prompt. Honor the supplied cancellation token.</param>
-    /// <param name="cancellationToken">Requests native cancellation and cancels the returned task.</param>
+    /// <param name="display">Runs on the thread pool. Complete after showing the prompt and honor its token.
+    /// UI applications must dispatch to their UI thread.</param>
+    /// <param name="cancellationToken">Requests native cancellation. The task is cancelled if native
+    /// cancellation wins. A terminal result already committed by the library is preserved.</param>
+    /// <remarks>The callback may finish after the attempt times out. Late completion cannot acknowledge
+    /// the prompt. Timeout and PromptNotShown are native outcomes. A managed deadline that ends an
+    /// otherwise unresolved attempt produces ContractError.</remarks>
     public Task<AuthenticationResult> AuthenticateAsync(AuthenticationRequest request,
         Func<ApprovalPrompt, CancellationToken, ValueTask> display, CancellationToken cancellationToken = default) =>
         AuthenticateAsync(request, display, TimeSpan.FromSeconds(75), cancellationToken);
@@ -50,63 +56,151 @@ public sealed class PylorosClient : IDisposable
         ArgumentNullException.ThrowIfNull(display);
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var attempt = StartAttempt(request);
         using var deadline = new CancellationTokenSource(hardLimit);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         CancellationToken token = lifetime.Token;
-        bool shown = false;
+        using var attempt = StartAttempt(request);
+        using var registration = token.UnsafeRegister(static (handle, _) =>
+            Native.AttemptCancel((AttemptHandle)handle!), attempt);
 
+        AuthenticationResult outcome;
         try
         {
-            while (true)
+            outcome = await PollAsync(attempt, request, display, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The token may become visible before its registration runs.
+            int status = Native.AttemptCancel(attempt);
+            if (status != Resolved)
+                CheckCall(status, "attempt_cancel");
+            outcome = ReadTerminal(attempt, request, out _) ?? new AuthenticationResult(AuthenticationStatus.ContractError);
+        }
+
+        if (outcome.Status == AuthenticationStatus.Cancelled)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested)
+                return new AuthenticationResult(AuthenticationStatus.ContractError);
+        }
+        return outcome;
+    }
+
+    private static async Task<AuthenticationResult> PollAsync(AttemptHandle attempt, AuthenticationRequest request,
+        Func<ApprovalPrompt, CancellationToken, ValueTask> display, CancellationToken token)
+    {
+        bool shown = false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReadTerminal(attempt, request, out int state) is { } terminal)
+                return terminal;
+
+            if (state == PromptReady && !shown)
             {
-                token.ThrowIfCancellationRequested();
-                CheckCall(attempt.Poll(out Result result), "attempt_poll");
-                AuthenticationStatus state = (AuthenticationStatus)result.State;
-                if (result.Reserved != 0 || (state != AuthenticationStatus.Verified &&
-                    (result.KeyIndex != uint.MaxValue || result.Profile != 0 || result.Flags != 0)))
-                    return CancelAndReport(attempt, AuthenticationStatus.ContractError);
-
-                if (result.State is not Pending and not PromptReady)
-                    return ToTerminalResult(attempt, request, result, state);
-
-                if (result.State == PromptReady && !shown)
+                var prompt = new Prompt { StructSize = (uint)Unsafe.SizeOf<Prompt>() };
+                long readStarted = Stopwatch.GetTimestamp();
+                int promptStatus = Native.AttemptGetPrompt(attempt, ref prompt);
+                if (promptStatus is not NoPrompt and not Resolved)
                 {
-                    var prompt = new Prompt { StructSize = (uint)Unsafe.SizeOf<Prompt>() };
-                    int promptStatus = Native.AttemptGetPrompt(attempt, ref prompt);
-                    if (promptStatus is not NoPrompt and not Resolved)
+                    ApprovalPrompt? displayPrompt = promptStatus == 0 ? DecodePrompt(prompt) : null;
+                    if (displayPrompt is null)
+                        return CancelAndReport(attempt, AuthenticationStatus.ProtocolError);
+
+                    try
                     {
-                        ApprovalPrompt? displayPrompt = promptStatus == 0 ? DecodePrompt(prompt) : null;
-                        if (displayPrompt is null)
-                            return CancelAndReport(attempt, AuthenticationStatus.ProtocolError);
-
-                        try
-                        {
-                            await display(displayPrompt, token).AsTask().WaitAsync(token).ConfigureAwait(false);
-                        }
-                        catch (Exception)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            return CancelAndReport(attempt, AuthenticationStatus.DisplayFailed);
-                        }
-
+                        Exception? displayError = await DisplayAsync(displayPrompt, display, readStarted, token)
+                            .ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
+                        if (displayError is not null)
+                        {
+                            int status = Native.AttemptCancel(attempt);
+                            if (status == Resolved && ReadTerminal(attempt, request, out _) is { } resolved)
+                                return resolved;
+                            CheckCall(status, "attempt_cancel");
+                            return new AuthenticationResult(AuthenticationStatus.DisplayFailed, displayException: displayError);
+                        }
+
                         shown = true;
                         if (attempt.AcknowledgeDisplayedPrompt(prompt.Id) is not 0 and not Resolved)
                             return CancelAndReport(attempt, AuthenticationStatus.ContractError);
                         continue;
                     }
+                    catch (TimeoutException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        // Poll owns the transition to PromptNotShown when the reservation expires.
+                        await Task.Delay(20, token).ConfigureAwait(false);
+                        return ReadTerminal(attempt, request, out _) ??
+                            CancelAndReport(attempt, AuthenticationStatus.ContractError);
+                    }
                 }
-
-                await Task.Delay(20, token).ConfigureAwait(false);
             }
+            await Task.Delay(20, token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+    }
+
+    private static async Task<Exception?> DisplayAsync(ApprovalPrompt prompt,
+        Func<ApprovalPrompt, CancellationToken, ValueTask> display, long readStarted, CancellationToken token)
+    {
+        TimeSpan remaining = prompt.Remaining - Stopwatch.GetElapsedTime(readStarted);
+        if (remaining <= TimeSpan.Zero)
+            throw new TimeoutException();
+
+        var displayCancellation = new CancellationTokenSource();
+        Task<Exception?> presentation = Task.Run(async () =>
         {
-            var failure = CancelAndReport(attempt, AuthenticationStatus.ContractError);
-            cancellationToken.ThrowIfCancellationRequested();
-            return failure;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                displayCancellation.Token.ThrowIfCancellationRequested();
+                if (Stopwatch.GetElapsedTime(readStarted) >= prompt.Remaining)
+                    return null;
+                await display(prompt, displayCancellation.Token).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception error)
+            {
+                return error;
+            }
+        });
+
+        try
+        {
+            Exception? error = await presentation.WaitAsync(remaining, token).ConfigureAwait(false);
+            if (Stopwatch.GetElapsedTime(readStarted) >= prompt.Remaining)
+                throw new TimeoutException();
+            displayCancellation.Dispose();
+            return error;
         }
+        catch
+        {
+            // The application can block its own callback or token handlers.
+            _ = CancelDisplayAsync(displayCancellation, presentation);
+            throw;
+        }
+    }
+
+    private static async Task CancelDisplayAsync(CancellationTokenSource source, Task presentation)
+    {
+        using (source)
+        {
+            try { await source.CancelAsync().ConfigureAwait(false); }
+            catch (AggregateException) { /* Application cancellation handlers cannot change the attempt. */ }
+            await presentation.ConfigureAwait(false);
+        }
+    }
+
+    private static AuthenticationResult? ReadTerminal(AttemptHandle attempt, AuthenticationRequest request, out int state)
+    {
+        CheckCall(attempt.Poll(out Result result), "attempt_poll");
+        state = result.State;
+        var status = (AuthenticationStatus)state;
+        if (result.Reserved != 0 || (status != AuthenticationStatus.Verified &&
+            (result.KeyIndex != uint.MaxValue || result.Profile != 0 || result.Flags != 0)))
+            return CancelAndReport(attempt, AuthenticationStatus.ContractError);
+
+        return state is Pending or PromptReady ? null : ToTerminalResult(attempt, request, result, status);
     }
 
     /// <summary>Stops new attempts and waits for existing attempts up to the supplied timeout.</summary>
@@ -184,7 +278,8 @@ public sealed class PylorosClient : IDisposable
 
     private static ApprovalPrompt? DecodePrompt(Prompt prompt)
     {
-        if (prompt.Reserved != 0 || prompt.Id == 0 || prompt.HostSize is < 1 or > 253 ||
+        if (prompt.StructSize != (uint)Unsafe.SizeOf<Prompt>() || prompt.Reserved != 0 ||
+            prompt.Id == 0 || prompt.HostSize is < 1 or > 253 ||
             prompt.CodeSize != 9)
             return null;
 
