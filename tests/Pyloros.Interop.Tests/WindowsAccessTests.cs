@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -55,6 +56,55 @@ public sealed class WindowsAccessTests
         var descriptor = new RawSecurityDescriptor("O:SYD:(A;OIIO;GW;;;WD)");
 
         WindowsNativeLibrary.VerifyAccess(descriptor, user, ForbiddenFileRights);
+    }
+
+    [WindowsFact]
+    public void NetworkDeviceAndDriveRelativePathsAreRejected()
+    {
+        string[] paths = [@"\\example.invalid\share\pyloros.dll", @"\\?\C:\pyloros.dll",
+            @"\\.\C:\pyloros.dll", @"\??\C:\pyloros.dll", "C:pyloros.dll"];
+        foreach (string path in paths)
+            Assert.Throws<ArgumentException>(() => WindowsNativeLibrary.ResolvePath(path));
+    }
+
+    [WindowsFact]
+    public void LoadedFixtureMustMatchTheOriginalFile()
+    {
+        string fixtureDirectory = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
+            ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory.");
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            $"PylorosLoaderTest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string file = Path.Combine(directory, "pyloros.dll");
+        string other = Path.Combine(directory, "another-fixture.dll");
+        try
+        {
+            File.Copy(Path.Combine(fixtureDirectory, "pyloros.dll"), file);
+            File.Copy(file, other);
+            string path = WindowsNativeLibrary.ResolvePath(file);
+            using var parents = WindowsNativeLibrary.PinParents(path);
+            using var image = File.OpenRead(path);
+            WindowsNativeLibrary.VerifyFile(path, image.SafeFileHandle);
+            nint module = WindowsNativeLibrary.LoadImage(path);
+            try
+            {
+                WindowsNativeLibrary.VerifyLoadedImage(module, image.SafeFileHandle);
+                Assert.Throws<InvalidOperationException>(() => WindowsNativeLibrary.LoadImage(path));
+                using var anotherImage = File.OpenRead(other);
+                Assert.Throws<BadImageFormatException>(() =>
+                    WindowsNativeLibrary.VerifyLoadedImage(module, anotherImage.SafeFileHandle));
+            }
+            finally
+            {
+                NativeLibrary.Free(module);
+            }
+        }
+        finally
+        {
+            File.Delete(other);
+            File.Delete(file);
+            Directory.Delete(directory);
+        }
     }
 
     private sealed class WindowsFactAttribute : FactAttribute
