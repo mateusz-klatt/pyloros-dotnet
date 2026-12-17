@@ -62,6 +62,33 @@ Check the proxy build before launching the tray.
 .\pylorosctl.exe serve-proxy --help
 ```
 
+## Windows installer
+
+Use an x64 Windows machine with PowerShell 7.3 or later and
+[Inno Setup](https://jrsoftware.org/inno-setup/downloads). Start from the tray
+ZIP, its SHA-256 checksum, and the full source revision from the same
+Windows tray run. Take the Windows `pylorosctl.exe` and checksum from a
+trusted core release that implements `--approval-mode jsonl`.
+
+```powershell
+./scripts/build_tray_installer.ps1 -Version 1.1.0 `
+  -TrayArchive $trayZip -TraySha256 $traySha256 -TrayRevision $trayRevision `
+  -ProxyExe $proxyExe -ProxySha256 $proxySha256 -Iscc $iscc `
+  -OutputDirectory ./dist
+```
+
+The packaging script verifies both input digests and the proxy's Authenticode
+signature. It produces an installer and its SHA-256 checksum. The application
+is installed under Program Files with a Start Menu shortcut. The .NET 10
+Desktop Runtime is installed separately. Set or clear **Start with Windows**
+from the tray menu. Clear it before uninstalling if it was enabled. The installer leaves the firewall and external proxy
+configuration, certificates, and data in place.
+
+CI also builds a separately named preview installer from the exact tray ZIP.
+The preview includes the tray application only. It has its own Program Files
+directory and entry in Installed Apps. Use `-Preview` and omit the proxy
+arguments to compile that variant locally.
+
 ## Usage
 
 ```powershell
