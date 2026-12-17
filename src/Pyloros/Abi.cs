@@ -144,62 +144,6 @@ internal sealed partial class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
 
 internal static partial class Native
 {
-    public const uint RequiredAbi = 0x0001_0000;
-    internal const string Library = "pyloros";
-    private static int registered;
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate uint AbiVersionExport();
-
-    public static void Register(string libraryPath)
-    {
-        var path = Path.GetFullPath(libraryPath);
-        var gate = new object();
-        nint pinned = 0;
-        NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, (name, _, _) =>
-        {
-            if (name != Library)
-                return 0;
-
-            lock (gate)
-            {
-                if (pinned != 0)
-                    return pinned;
-
-                pinned = LoadCompatibleLibrary(path);
-                return pinned;
-            }
-        });
-        Volatile.Write(ref registered, 1);
-    }
-
-    internal static void RequireRegistered()
-    {
-        if (Volatile.Read(ref registered) == 0)
-            throw new InvalidOperationException("Load the trusted Pyloros library before opening a client.");
-    }
-
-    internal static nint LoadCompatibleLibrary(string path)
-    {
-        nint candidate = NativeLibrary.Load(path);
-        try
-        {
-            if (!NativeLibrary.TryGetExport(candidate, "pyloros_abi_version", out nint address))
-                throw new BadImageFormatException("Missing pyloros_abi_version export.");
-
-            uint version = Marshal.GetDelegateForFunctionPointer<AbiVersionExport>(address)();
-            if ((version >> 16) != (RequiredAbi >> 16) || (version & 0xffff) < (RequiredAbi & 0xffff))
-                throw new BadImageFormatException($"Incompatible Pyloros ABI 0x{version:X8}.");
-
-            return candidate;
-        }
-        catch
-        {
-            NativeLibrary.Free(candidate);
-            throw;
-        }
-    }
-
     [LibraryImport(Library, EntryPoint = "pyloros_abi_version")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial uint AbiVersion();
