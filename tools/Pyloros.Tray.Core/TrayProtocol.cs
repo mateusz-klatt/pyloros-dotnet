@@ -24,12 +24,14 @@ public sealed record ProxyEvent(
 
 public enum TrayCommandKind
 {
+    Displayed,
     Reject,
     Shutdown,
 }
 
 public sealed record TrayCommand(TrayCommandKind Kind, ulong RequestId = 0)
 {
+    public static TrayCommand Displayed(ulong requestId) => new(TrayCommandKind.Displayed, requestId);
     public static TrayCommand Reject(ulong requestId) => new(TrayCommandKind.Reject, requestId);
     public static TrayCommand Shutdown() => new(TrayCommandKind.Shutdown);
 }
@@ -87,10 +89,11 @@ public static class TrayProtocol
             writer.WriteStartObject();
             switch (command.Kind)
             {
+                case TrayCommandKind.Displayed:
                 case TrayCommandKind.Reject:
                     if (command.RequestId == 0)
-                        throw new ArgumentOutOfRangeException(nameof(command), "Reject command requires a non-zero request ID.");
-                    writer.WriteString("type", "reject");
+                        throw new ArgumentOutOfRangeException(nameof(command), "Approval command requires a non-zero request ID.");
+                    writer.WriteString("type", command.Kind == TrayCommandKind.Displayed ? "displayed" : "reject");
                     writer.WriteNumber("id", command.RequestId);
                     break;
                 case TrayCommandKind.Shutdown:

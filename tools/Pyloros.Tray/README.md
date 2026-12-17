@@ -19,7 +19,8 @@ is **not** shipped inside the `Pyloros` NuGet client library package.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PylorosTray` with an
   explicitly quoted local path. Autostart registration is refused for binaries or
   configuration files located in temporary directories, UNC paths, Win32 device
-  paths, or alternate data streams.
+  paths, or alternate data streams. A custom proxy executable disables
+  the tray's autostart toggle.
 - **No secrets in activity logs or tooltips:** Only sanitized status text and
   client host names appear in history; comparison codes are shown only while an
   approval dialog is active and cleared immediately when the request ends.
@@ -43,8 +44,14 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
   - `{"type":"failed","id":1,"client":"holzera","reason":"reader_unavailable"}`
   - `{"type":"busy","client":"other-host"}`
 - **Tray → Proxy (`stdin`):**
+  - `{"type":"displayed","id":1}`
   - `{"type":"reject","id":1}`
   - `{"type":"shutdown"}`
+
+The tray acknowledges a request after rendering its dialog in an active, unlocked
+Windows session. The proxy waits for the matching acknowledgment before polling
+for a token. Closing the dialog rejects the request. The tray stops its child
+proxy if the event stream ends unexpectedly or contains invalid data.
 
 ## Usage
 

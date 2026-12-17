@@ -9,8 +9,8 @@ internal sealed class ApprovalDialog : Form
     private readonly Label _countdownLabel;
     private readonly System.Windows.Forms.Timer _countdownTimer;
     private readonly Action _onReject;
-    private DateTimeOffset _expiresAtUtc;
-    private bool _rejected;
+    private readonly DateTimeOffset _expiresAtUtc;
+    private bool _closingByOwner;
 
     public ApprovalDialog(ActiveApproval approval, Action onReject)
     {
@@ -63,7 +63,7 @@ internal sealed class ApprovalDialog : Form
             Location = new Point(304, 162),
             Size = new Size(100, 32),
         };
-        rejectButton.Click += (_, _) => TriggerReject();
+        rejectButton.Click += (_, _) => Close();
         CancelButton = rejectButton;
 
         Controls.AddRange([header, _clientLabel, _codeLabel, _countdownLabel, rejectButton]);
@@ -74,21 +74,21 @@ internal sealed class ApprovalDialog : Form
         UpdateCountdown();
     }
 
-    public void UpdateApproval(ActiveApproval approval)
+    public void ClearAndClose()
     {
-        _expiresAtUtc = approval.ExpiresAtUtc;
-        _clientLabel.Text = $"Client: {approval.ClientHost}";
-        _codeLabel.Text = approval.ComparisonCode;
-        UpdateCountdown();
+        _closingByOwner = true;
+        if (!IsDisposed)
+            Close();
     }
 
-    public void ClearAndClose()
+    protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _countdownTimer.Stop();
         _codeLabel.Text = string.Empty;
         _clientLabel.Text = string.Empty;
-        if (!IsDisposed)
-            Close();
+        if (!_closingByOwner)
+            _onReject();
+        base.OnFormClosing(e);
     }
 
     protected override void Dispose(bool disposing)
@@ -99,15 +99,6 @@ internal sealed class ApprovalDialog : Form
             _countdownTimer.Dispose();
         }
         base.Dispose(disposing);
-    }
-
-    private void TriggerReject()
-    {
-        if (_rejected)
-            return;
-        _rejected = true;
-        _onReject();
-        ClearAndClose();
     }
 
     private void UpdateCountdown()

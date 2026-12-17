@@ -33,7 +33,8 @@ public sealed class TrayStateMachine
     private readonly Func<DateTimeOffset> _clock;
     private readonly Queue<ActivityEntry> _history = new();
     private ProxyStatus _status = ProxyStatus.Stopped;
-    private bool _sessionLocked;
+    private bool _sessionLocked = true;
+    private ulong _displayedRequestId;
     private ActiveApproval? _activeApproval;
     private string? _listenAddress;
     private string? _lastError;
@@ -51,12 +52,15 @@ public sealed class TrayStateMachine
 
     public IReadOnlyList<ActivityEntry> GetRecentActivity() => [.. _history];
 
+    internal StateTransition GetState() => Snapshot(null);
+
     public StateTransition MarkStarting()
     {
         _status = ProxyStatus.Starting;
         _listenAddress = null;
         _lastError = null;
         _activeApproval = null;
+        _displayedRequestId = 0;
         Record("Starting proxy...");
         return Snapshot(null);
     }
@@ -66,6 +70,7 @@ public sealed class TrayStateMachine
         _status = reason is null ? ProxyStatus.Stopped : ProxyStatus.Error;
         _listenAddress = null;
         _activeApproval = null;
+        _displayedRequestId = 0;
         _lastError = reason;
         Record(reason is null ? "Proxy stopped." : $"Proxy stopped ({reason}).");
         return Snapshot(null);
@@ -79,6 +84,7 @@ public sealed class TrayStateMachine
         {
             command = TrayCommand.Reject(active.RequestId);
             _activeApproval = null;
+            _displayedRequestId = 0;
             Record($"Auto-rejected active request from {active.ClientHost} (session locked).");
         }
         else
@@ -95,13 +101,27 @@ public sealed class TrayStateMachine
         return Snapshot(null);
     }
 
-    public StateTransition RejectActiveRequest()
+    public StateTransition RejectRequest(ulong requestId)
     {
-        if (_activeApproval is not { } active)
+        if (_activeApproval is not { } active || active.RequestId != requestId)
             return Snapshot(null);
         _activeApproval = null;
+        _displayedRequestId = 0;
         Record($"Rejected request from {active.ClientHost}.");
         return Snapshot(TrayCommand.Reject(active.RequestId));
+    }
+
+    internal TrayCommand? AcknowledgeDisplayed(ulong requestId)
+    {
+        if (_sessionLocked || _status != ProxyStatus.Running
+            || _activeApproval is not { } active || active.RequestId != requestId
+            || _displayedRequestId == requestId || active.ExpiresAtUtc <= _clock())
+        {
+            return null;
+        }
+
+        _displayedRequestId = requestId;
+        return TrayCommand.Displayed(requestId);
     }
 
     public StateTransition HandleEvent(ProxyEvent proxyEvent)
@@ -117,6 +137,8 @@ public sealed class TrayStateMachine
                 return Snapshot(null);
 
             case ProxyEventKind.Requested:
+                if (_status != ProxyStatus.Running || _activeApproval is not null)
+                    return Snapshot(TrayCommand.Reject(proxyEvent.RequestId));
                 if (_sessionLocked)
                 {
                     Record($"Auto-rejected request from {proxyEvent.ClientHost} while session locked.");
@@ -135,7 +157,10 @@ public sealed class TrayStateMachine
             case ProxyEventKind.Expired:
             case ProxyEventKind.Failed:
                 if (_activeApproval is { } current && current.RequestId == proxyEvent.RequestId)
+                {
                     _activeApproval = null;
+                    _displayedRequestId = 0;
+                }
                 string detail = proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason})";
                 Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{detail}.");
                 return Snapshot(null);

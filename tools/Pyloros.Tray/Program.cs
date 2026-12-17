@@ -33,8 +33,10 @@ internal static class Program
             ExecutablePath: proxyExe ?? defaultProxyExe,
             ConfigPath: configPath ?? defaultConfigPath);
 
+        bool allowAutostart = proxyExe is null
+            || string.Equals(proxyExe, defaultProxyExe, StringComparison.OrdinalIgnoreCase);
         ApplicationConfiguration.Initialize();
-        using var context = new TrayApplicationContext(launchOptions, trayExe, configPath);
+        using var context = new TrayApplicationContext(launchOptions, trayExe, configPath, allowAutostart);
         Application.Run(context);
         return 0;
     }
