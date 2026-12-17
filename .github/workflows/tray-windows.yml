@@ -1,0 +1,136 @@
+name: Windows tray package
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/tray-windows.yml'
+      - 'tools/Pyloros.Tray*/**'
+      - 'scripts/build_tray_installer.ps1'
+      - 'LICENSE'
+      - 'NOTICE'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/tray-windows.yml'
+      - 'tools/Pyloros.Tray*/**'
+      - 'scripts/build_tray_installer.ps1'
+      - 'LICENSE'
+      - 'NOTICE'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tray-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  package:
+    name: Test and package Pyloros.Tray (win-x64)
+    runs-on: windows-2022
+    outputs:
+      artifact_name: ${{ steps.stage.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run tray tests
+        run: dotnet test tools/Pyloros.Tray.Tests/Pyloros.Tray.Tests.csproj --configuration Release
+
+      - name: Stage Windows tray ZIP and SHA-256 manifest
+        id: stage
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'tray-stage'
+          $package = Join-Path $env:RUNNER_TEMP 'tray-package'
+          $shortRevision = $env:REVISION.Substring(0, 12)
+          $archiveName = "Pyloros.Tray-win-x64-$shortRevision.zip"
+          $archive = Join-Path $package $archiveName
+
+          dotnet publish tools/Pyloros.Tray/Pyloros.Tray.csproj --configuration Release --runtime win-x64 --self-contained false --output $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'Pyloros.Tray.exe') -PathType Leaf)) {
+            throw 'The Windows tray executable is missing from the publish output.'
+          }
+
+          Copy-Item -LiteralPath 'LICENSE', 'NOTICE', 'tools/Pyloros.Tray/README.md' -Destination $stage
+          Set-Content -LiteralPath (Join-Path $stage 'REVISION.txt') -Value $env:REVISION -Encoding ascii
+          New-Item -ItemType Directory -Path $package | Out-Null
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Value "$digest  $archiveName" -Encoding ascii
+          "name=pyloros-tray-win-x64-$shortRevision" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.stage.outputs.name }}
+          path: ${{ runner.temp }}/tray-package
+          if-no-files-found: error
+          retention-days: 7
+
+  installer-preview:
+    name: Compile the Inno Setup tray preview
+    needs: package
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/tray-package
+
+      - name: Install the pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $download = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          Invoke-WebRequest -Uri $url -OutFile $download
+          if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The downloaded Inno Setup installer has the wrong SHA-256.'
+          }
+
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$installDir`"")
+          $setup = Start-Process -FilePath $download -ArgumentList $arguments -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup installation failed: $($setup.ExitCode)" }
+          $compiler = Join-Path $installDir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'ISCC.exe is missing.' }
+          "ISCC=$compiler" >> $env:GITHUB_ENV
+
+      - name: Compile the tray-only preview installer
+        shell: pwsh
+        run: |
+          $staging = Join-Path $env:RUNNER_TEMP 'tray-package'
+          $shortRevision = $env:REVISION.Substring(0, 12)
+          $expectedFile = "Pyloros.Tray-win-x64-$shortRevision.zip"
+          $hash, $fileName = (Get-Content -LiteralPath (Join-Path $staging 'SHA256SUMS.txt') -Raw).Trim() -split '\s+', 2
+          if ($fileName -cne $expectedFile) { throw 'The tray artifact filename does not match the revision.' }
+
+          ./scripts/build_tray_installer.ps1 -Preview -Version 0.1.0-preview.1 `
+            -TrayArchive (Join-Path $staging $expectedFile) -TraySha256 $hash `
+            -TrayRevision $env:REVISION -Iscc $env:ISCC `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tray-installer-preview')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.package.outputs.artifact_name }}-installer-preview
+          path: ${{ runner.temp }}/tray-installer-preview
+          if-no-files-found: error
+          retention-days: 7

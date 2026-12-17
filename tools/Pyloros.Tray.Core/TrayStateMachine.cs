@@ -1,0 +1,187 @@
+namespace Pyloros.Tray.Core;
+
+public enum ProxyStatus
+{
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+public sealed record ActiveApproval(
+    ulong RequestId,
+    string ClientHost,
+    string ComparisonCode,
+    DateTimeOffset ExpiresAtUtc);
+
+public sealed record ActivityEntry(
+    DateTimeOffset TimestampUtc,
+    string Summary);
+
+public sealed record StateTransition(
+    ProxyStatus Status,
+    bool SessionLocked,
+    ActiveApproval? ActiveApproval,
+    string? ListenAddress,
+    string? LastError,
+    TrayCommand? OutgoingCommand);
+
+public sealed class TrayStateMachine
+{
+    public const int MaxHistoryEntries = 20;
+
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly Queue<ActivityEntry> _history = new();
+    private ProxyStatus _status = ProxyStatus.Stopped;
+    private bool _sessionLocked = true;
+    private ulong _displayedRequestId;
+    private ActiveApproval? _activeApproval;
+    private string? _listenAddress;
+    private string? _lastError;
+
+    public TrayStateMachine(Func<DateTimeOffset>? clock = null)
+    {
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    public ProxyStatus Status => _status;
+    public bool SessionLocked => _sessionLocked;
+    public ActiveApproval? ActiveApproval => _activeApproval;
+    public string? ListenAddress => _listenAddress;
+    public string? LastError => _lastError;
+
+    public IReadOnlyList<ActivityEntry> GetRecentActivity() => [.. _history];
+
+    internal StateTransition GetState() => Snapshot(null);
+
+    public StateTransition MarkStarting()
+    {
+        _status = ProxyStatus.Starting;
+        _listenAddress = null;
+        _lastError = null;
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        Record("Starting proxy...");
+        return Snapshot(null);
+    }
+
+    public StateTransition MarkStopped(string? reason = null)
+    {
+        _status = reason is null ? ProxyStatus.Stopped : ProxyStatus.Error;
+        _listenAddress = null;
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        _lastError = reason;
+        Record(reason is null ? "Proxy stopped." : $"Proxy stopped ({reason}).");
+        return Snapshot(null);
+    }
+
+    public StateTransition OnSessionLocked()
+    {
+        _sessionLocked = true;
+        TrayCommand? command = null;
+        if (_activeApproval is { } active)
+        {
+            command = TrayCommand.Reject(active.RequestId);
+            _activeApproval = null;
+            _displayedRequestId = 0;
+            Record($"Auto-rejected active request from {active.ClientHost} (session locked).");
+        }
+        else
+        {
+            Record("Session locked; incoming requests will be rejected.");
+        }
+        return Snapshot(command);
+    }
+
+    public StateTransition OnSessionUnlocked()
+    {
+        _sessionLocked = false;
+        Record("Session unlocked.");
+        return Snapshot(null);
+    }
+
+    public StateTransition RejectRequest(ulong requestId)
+    {
+        if (_activeApproval is not { } active || active.RequestId != requestId)
+            return Snapshot(null);
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        Record($"Rejected request from {active.ClientHost}.");
+        return Snapshot(TrayCommand.Reject(active.RequestId));
+    }
+
+    internal TrayCommand? AcknowledgeDisplayed(ulong requestId)
+    {
+        if (_sessionLocked || _status != ProxyStatus.Running
+            || _activeApproval is not { } active || active.RequestId != requestId
+            || _displayedRequestId == requestId || active.ExpiresAtUtc <= _clock())
+        {
+            return null;
+        }
+
+        _displayedRequestId = requestId;
+        return TrayCommand.Displayed(requestId);
+    }
+
+    public StateTransition HandleEvent(ProxyEvent proxyEvent)
+    {
+        ArgumentNullException.ThrowIfNull(proxyEvent);
+        switch (proxyEvent.Kind)
+        {
+            case ProxyEventKind.Ready:
+                _status = ProxyStatus.Running;
+                _listenAddress = proxyEvent.ListenAddress;
+                _lastError = null;
+                Record($"Proxy listening on {proxyEvent.ListenAddress}.");
+                return Snapshot(null);
+
+            case ProxyEventKind.Requested:
+                if (_status != ProxyStatus.Running || _activeApproval is not null)
+                    return Snapshot(TrayCommand.Reject(proxyEvent.RequestId));
+                if (_sessionLocked)
+                {
+                    Record($"Auto-rejected request from {proxyEvent.ClientHost} while session locked.");
+                    return Snapshot(TrayCommand.Reject(proxyEvent.RequestId));
+                }
+                _activeApproval = new ActiveApproval(
+                    proxyEvent.RequestId,
+                    proxyEvent.ClientHost!,
+                    proxyEvent.ComparisonCode!,
+                    _clock().AddMilliseconds(proxyEvent.RemainingMs));
+                Record($"Approval requested by {proxyEvent.ClientHost}.");
+                return Snapshot(null);
+
+            case ProxyEventKind.Approved:
+            case ProxyEventKind.Rejected:
+            case ProxyEventKind.Expired:
+            case ProxyEventKind.Failed:
+                if (_activeApproval is { } current && current.RequestId == proxyEvent.RequestId)
+                {
+                    _activeApproval = null;
+                    _displayedRequestId = 0;
+                }
+                string detail = proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason})";
+                Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{detail}.");
+                return Snapshot(null);
+
+            case ProxyEventKind.Busy:
+                Record($"Busy: refused concurrent request from {proxyEvent.ClientHost}.");
+                return Snapshot(null);
+
+            default:
+                return Snapshot(null);
+        }
+    }
+
+    private void Record(string summary)
+    {
+        // Never persist comparison codes, keys, challenges, or proofs in activity history.
+        if (_history.Count >= MaxHistoryEntries)
+            _history.Dequeue();
+        _history.Enqueue(new ActivityEntry(_clock(), summary));
+    }
+
+    private StateTransition Snapshot(TrayCommand? outgoingCommand) =>
+        new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand);
+}

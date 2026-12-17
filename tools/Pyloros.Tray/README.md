@@ -1,0 +1,107 @@
+# Pyloros Windows System Tray (`Pyloros.Tray`)
+
+`Pyloros.Tray` is a per-user Windows `.NET 10` WinForms tray supervisor for
+`pylorosctl.exe serve-proxy`. It is marked `<IsPackable>false</IsPackable>` and
+is **not** shipped inside the `Pyloros` NuGet client library package.
+
+## Architecture & Security Properties
+
+- **User session (no Session 0 Windows Service):** Windows Smart Card access is
+  already handled by the built-in `SCardSvr` service. Running `pylorosctl.exe
+  serve-proxy` as a supervised child process inside the logged-in user's desktop
+  session binds approvals to physical user presence and avoids cross-session IPC.
+- **Session lock protection:** On `SessionLock`, `SessionLogoff`,
+  `ConsoleDisconnect`, or `RemoteDisconnect`, `Pyloros.Tray` automatically
+  rejects any active approval request and rejects incoming requests until
+  `SessionUnlock`.
+- **Per-user autostart (zero UAC):** The tray context menu offers a
+  **Start with Windows** toggle backed by
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PylorosTray` with an
+  explicitly quoted local path. Autostart registration is refused for binaries or
+  configuration files located in temporary directories, UNC paths, Win32 device
+  paths, or alternate data streams. A custom proxy executable disables
+  the tray's autostart toggle.
+- **No secrets in activity logs or tooltips:** Only sanitized status text and
+  client host names appear in history; comparison codes are shown only while an
+  approval dialog is active and cleared immediately when the request ends.
+
+## Machine-Readable Proxy IPC (`--approval-mode jsonl`)
+
+`Pyloros.Tray` launches:
+
+```text
+pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl
+```
+
+UTF-8 JSON Lines (one object per line, max 4096 bytes):
+
+- **Proxy → Tray (`stdout`):**
+  - `{"type":"ready","listen":"0.0.0.0:8443"}`
+  - `{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}`
+  - `{"type":"approved","id":1,"client":"holzera"}`
+  - `{"type":"rejected","id":1,"client":"holzera"}`
+  - `{"type":"expired","id":1,"client":"holzera"}`
+  - `{"type":"failed","id":1,"client":"holzera","reason":"reader_unavailable"}`
+  - `{"type":"busy","client":"other-host"}`
+- **Tray → Proxy (`stdin`):**
+  - `{"type":"displayed","id":1}`
+  - `{"type":"reject","id":1}`
+  - `{"type":"shutdown"}`
+
+The tray acknowledges a request after rendering its dialog in an active, unlocked
+Windows session. The proxy waits for the matching acknowledgment before polling
+for a token. Closing the dialog rejects the request. The tray stops its child
+proxy if the event stream ends unexpectedly or contains invalid data.
+
+## Windows package
+
+The **Windows tray package** GitHub Actions workflow runs the tray tests on
+Windows x64 and stages the tray application as a ZIP with a SHA-256 manifest.
+Use the x64 .NET 10 Desktop Runtime and extract the ZIP before starting the
+application. `REVISION.txt` records the source commit used to build the ZIP.
+
+Download and unpack the Pyloros command-line tool separately. The tray
+requires a build of `pylorosctl.exe` that supports
+`serve-proxy --approval-mode jsonl` and an existing proxy configuration.
+Check the proxy build before launching the tray.
+
+```powershell
+.\pylorosctl.exe serve-proxy --help
+```
+
+## Windows installer
+
+Use an x64 Windows machine with PowerShell 7.3 or later and
+[Inno Setup](https://jrsoftware.org/inno-setup/downloads). Start from the tray
+ZIP, its SHA-256 checksum, and the full source revision from the same
+Windows tray run. Take the Windows `pylorosctl.exe` and checksum from a
+trusted core release that implements `--approval-mode jsonl`.
+
+```powershell
+./scripts/build_tray_installer.ps1 -Version 1.1.0 `
+  -TrayArchive $trayZip -TraySha256 $traySha256 -TrayRevision $trayRevision `
+  -ProxyExe $proxyExe -ProxySha256 $proxySha256 -Iscc $iscc `
+  -OutputDirectory ./dist
+```
+
+The packaging script verifies both input digests and the proxy's Authenticode
+signature. It produces an installer and its SHA-256 checksum. The application
+is installed under Program Files with a Start Menu shortcut. The .NET 10
+Desktop Runtime is installed separately. Set or clear **Start with Windows**
+from the tray menu. Clear it before uninstalling if it was enabled. The installer leaves the firewall and external proxy
+configuration, certificates, and data in place.
+
+CI also builds a separately named preview installer from the exact tray ZIP.
+The preview includes the tray application only. It has its own Program Files
+directory and entry in Installed Apps. Use `-Preview` and omit the proxy
+arguments to compile that variant locally.
+
+## Usage
+
+```powershell
+# Default paths: sibling pylorosctl.exe and %ProgramData%\Pyloros\proxy.conf
+.\Pyloros.Tray.exe
+
+# Explicit paths (e.g. pilot directory)
+.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
+```
