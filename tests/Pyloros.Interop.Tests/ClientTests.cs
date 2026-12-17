@@ -32,6 +32,7 @@ public sealed partial class InteropTests
     [InlineData("raw-negative-three", false, AuthenticationStatus.ContractError)]
     [InlineData("bad-result-size", false, AuthenticationStatus.ContractError)]
     [InlineData("bad-prompt-size", false, AuthenticationStatus.ProtocolError)]
+    [InlineData("zero-remaining", false, AuthenticationStatus.PromptNotShown)]
     [InlineData("timeout", false, AuthenticationStatus.Timeout)]
     public async Task ManagedClientValidatesDisplayAndResult(string account, bool allowEarly,
         AuthenticationStatus expected)
@@ -62,6 +63,8 @@ public sealed partial class InteropTests
             Assert.Null(result.Profile);
             Assert.False(result.ResponseBeforeAck);
         }
+        if (account == "zero-remaining")
+            Assert.Equal(0, displayed);
         Assert.True(client.Drain(TimeSpan.Zero));
     }
 
