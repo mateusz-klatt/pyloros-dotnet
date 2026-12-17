@@ -23,6 +23,20 @@ On Windows, configure the fixture with `cmake -S native -B build/native -A x64`,
 build it with `cmake --build build/native --config Release`, and set
 `PYLOROS_TEST_NATIVE_DIR` to the absolute path of `build/native/Release`.
 
+The Windows x64 CI job also publishes and runs a Native AOT executable against
+the fixture. To repeat that check in PowerShell with the C++ build tools installed,
+run these commands after building the fixture.
+
+```powershell
+dotnet publish tests/aot-smoke/Pyloros.AotSmoke.csproj -c Release -r win-x64 -o build/aot-smoke
+if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed" }
+./build/aot-smoke/Pyloros.AotSmoke.exe "$env:PYLOROS_TEST_NATIVE_DIR/pyloros.dll"
+if ($LASTEXITCODE -ne 0) { throw "Native AOT smoke test failed" }
+```
+
+The executable checks the ABI, prompt acknowledgement, early responses and
+handle lifetimes. It uses synthetic data and is excluded from NuGet packages.
+
 The `Mock` tests cover struct sizes and offsets, ABI rejection, and the native
 call sequence with 64-bit identifiers and `SafeHandle` disposal. A verified
 result requires an acknowledgement that this binding saw succeed after the
