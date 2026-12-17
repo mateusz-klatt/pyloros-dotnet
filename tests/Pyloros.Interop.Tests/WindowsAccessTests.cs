@@ -122,6 +122,43 @@ public sealed class WindowsAccessTests
         }
     }
 
+    [WindowsFact]
+    public void FileAndParentRejectUntrustedWritePermissions()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            $"PylorosAccessTest-{Guid.NewGuid():N}"));
+        var file = new FileInfo(Path.Combine(directory.FullName, "permissions.txt"));
+        var foreign = new SecurityIdentifier(ForeignSid);
+        try
+        {
+            File.WriteAllText(file.FullName, "Test fixture for Windows access checks.");
+            var fileAccess = file.GetAccessControl();
+            fileAccess.AddAccessRule(new FileSystemAccessRule(
+                foreign, FileSystemRights.WriteData, AccessControlType.Allow));
+            file.SetAccessControl(fileAccess);
+            using (var stream = file.OpenRead())
+            {
+                Assert.Throws<UnauthorizedAccessException>(() =>
+                    WindowsNativeLibrary.VerifyFile(file.FullName, stream.SafeFileHandle));
+            }
+
+            var directoryAccess = directory.GetAccessControl();
+            directoryAccess.AddAccessRule(new FileSystemAccessRule(
+                foreign, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+            directory.SetAccessControl(directoryAccess);
+            Assert.Throws<UnauthorizedAccessException>(() =>
+            {
+                using var handles = WindowsNativeLibrary.PinParents(file.FullName);
+            });
+        }
+        finally
+        {
+            file.Delete();
+            directory.Delete();
+        }
+    }
+
     private sealed class WindowsFactAttribute : FactAttribute
     {
         public WindowsFactAttribute()

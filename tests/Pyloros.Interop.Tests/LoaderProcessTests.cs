@@ -1,0 +1,122 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Xunit;
+
+namespace Pyloros.Interop.Tests;
+
+[Trait("Category", "Mock")]
+public sealed class LoaderProcessTests
+{
+    [Theory]
+    [InlineData("digest-retry")]
+    [InlineData("abi-refusal")]
+    public async Task VerifiedLoaderUsesFreshProcessState(string scenario)
+    {
+        string fixtures = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
+            ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory.");
+        string directory = OperatingSystem.IsWindows()
+            ? Directory.CreateDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                $"PylorosLoaderProbe-{Guid.NewGuid():N}")).FullName
+            : Directory.CreateTempSubdirectory("pyloros-loader-probe-").FullName;
+        string prefix = OperatingSystem.IsWindows() ? "" : "lib";
+        string suffix = OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so";
+        string compatible = Path.Combine(directory, $"{prefix}pyloros{suffix}");
+        string incompatible = Path.Combine(directory, $"{prefix}pyloros_incompatible{suffix}");
+        try
+        {
+            File.Copy(Path.Combine(fixtures, Path.GetFileName(compatible)), compatible);
+            File.Copy(Path.Combine(fixtures, Path.GetFileName(incompatible)), incompatible);
+            await RunProbe(scenario, compatible, incompatible);
+        }
+        finally
+        {
+            File.Delete(incompatible);
+            File.Delete(compatible);
+            Directory.Delete(directory);
+        }
+    }
+
+    private static async Task RunProbe(string scenario, string compatible, string incompatible)
+    {
+        var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        // The child runs the same test and SDK assemblies that Coverlet has instrumented.
+        startInfo.ArgumentList.Add(typeof(LoaderProcessTests).Assembly.Location);
+        startInfo.ArgumentList.Add("--loader-probe");
+        startInfo.ArgumentList.Add(scenario);
+        startInfo.ArgumentList.Add(typeof(PylorosNativeLibrary).Assembly.Location);
+        startInfo.ArgumentList.Add(compatible);
+        startInfo.ArgumentList.Add(incompatible);
+
+        using Process child = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("The Pyloros loader probe did not start.");
+        Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = child.StandardError.ReadToEndAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await child.WaitForExitAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            if (!child.HasExited)
+                child.Kill();
+            await child.WaitForExitAsync();
+            throw new TimeoutException("The Pyloros loader probe did not finish in time.");
+        }
+
+        Assert.True(child.ExitCode == 0,
+            $"Loader probe {scenario} exited {child.ExitCode}.{Environment.NewLine}{await stdout}{await stderr}");
+    }
+}
+
+internal static class LoaderProbe
+{
+    internal static int Main(string[] args)
+    {
+        if (args.Length != 5 || args[0] != "--loader-probe")
+            return 2;
+
+        try
+        {
+            Assert.Equal(args[2], typeof(PylorosNativeLibrary).Assembly.Location);
+            string compatible = args[3];
+            byte[] digest = SHA256.HashData(File.ReadAllBytes(compatible));
+            string config = Path.Combine(Path.GetDirectoryName(compatible)!, "fixture");
+            switch (args[1])
+            {
+                case "digest-retry":
+                    byte[] wrongDigest = (byte[])digest.Clone();
+                    wrongDigest[0] ^= 0xff;
+                    Assert.Throws<InvalidDataException>(() => PylorosNativeLibrary.Load(compatible, wrongDigest));
+                    PylorosNativeLibrary.Load(compatible, digest);
+                    PylorosNativeLibrary.Load(compatible, digest);
+                    Assert.Throws<InvalidOperationException>(() => PylorosNativeLibrary.Load(compatible, wrongDigest));
+                    using (PylorosClient.FromConfig(config))
+                    {
+                    }
+                    return 0;
+
+                case "abi-refusal":
+                    string incompatible = args[4];
+                    byte[] incompatibleDigest = SHA256.HashData(File.ReadAllBytes(incompatible));
+                    Assert.Throws<BadImageFormatException>(() => PylorosNativeLibrary.Load(incompatible, incompatibleDigest));
+                    var retry = Assert.Throws<InvalidOperationException>(() => PylorosNativeLibrary.Load(compatible, digest));
+                    Assert.IsType<BadImageFormatException>(retry.InnerException);
+                    var open = Assert.Throws<InvalidOperationException>(() => PylorosClient.FromConfig(config));
+                    Assert.IsType<BadImageFormatException>(open.InnerException);
+                    return 0;
+            }
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+        return 2;
+    }
+}
