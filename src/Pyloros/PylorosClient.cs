@@ -163,7 +163,7 @@ public sealed class PylorosClient : IDisposable
             {
                 return error;
             }
-        });
+        }, CancellationToken.None);
 
         try
         {
