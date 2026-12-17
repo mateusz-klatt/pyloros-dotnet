@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- A case-insensitive publish directory must also hold the native pyloros.dll. -->
+    <AssemblyName>Pyloros.Managed</AssemblyName>
+    <RootNamespace>Pyloros</RootNamespace>
+    <PackageId>Pyloros</PackageId>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

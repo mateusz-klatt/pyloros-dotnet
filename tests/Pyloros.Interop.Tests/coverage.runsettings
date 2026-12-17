@@ -5,7 +5,7 @@
       <DataCollector friendlyName="XPlat Code Coverage">
         <Configuration>
           <Format>opencover,cobertura</Format>
-          <Include>[Pyloros]*</Include>
+          <Include>[Pyloros.Managed]*</Include>
         </Configuration>
       </DataCollector>
     </DataCollectors>

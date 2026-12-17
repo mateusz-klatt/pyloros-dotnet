@@ -24,8 +24,8 @@ def check(results):
     if root.tag != "CoverageSession":
         raise ValueError("missing OpenCover coverage session")
     modules = [module.text for module in root.findall("./Modules/Module/ModuleName")]
-    if modules != ["Pyloros"]:
-        raise ValueError(f"expected only Pyloros coverage, found {modules}")
+    if modules != ["Pyloros.Managed"]:
+        raise ValueError(f"expected only Pyloros.Managed coverage, found {modules}")
     summary = root.find("Summary")
     if summary is None:
         raise ValueError("missing OpenCover summary")
