@@ -144,6 +144,7 @@ public sealed class ProxySupervisor : IDisposable
             if (!process.HasExited)
             {
                 TrySendCommand(process, TrayCommand.Shutdown());
+                CloseCommandPipe(process);
                 using var timeoutCts = new CancellationTokenSource(gracefulTimeout ?? TimeSpan.FromSeconds(3));
                 try
                 {
@@ -321,7 +322,7 @@ public sealed class ProxySupervisor : IDisposable
         }
     }
 
-    private static void TerminateProxy(Process process)
+    private static void CloseCommandPipe(Process process)
     {
         try
         {
@@ -331,7 +332,11 @@ public sealed class ProxySupervisor : IDisposable
         {
             // The input pipe is already unusable.
         }
+    }
 
+    private static void TerminateProxy(Process process)
+    {
+        CloseCommandPipe(process);
         try
         {
             if (!process.HasExited)
