@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -65,18 +66,15 @@ internal static class WindowsNativeLibrary
         return fullPath;
     }
 
-    private static unsafe void VerifyDriveRoot(string root)
+    private static void VerifyDriveRoot(string root)
     {
         DriveType type = GetDriveType(root);
         Span<char> targets = stackalloc char[1024];
-        fixed (char* output = targets)
-        {
-            uint length = QueryDriveMapping(root[..2], output, (uint)targets.Length);
-            if (length == 0)
-                throw LastError("Could not verify the Pyloros drive mapping.");
-            if (length > targets.Length || !IsDirectLocalDrive(type, targets[..(int)length]))
-                throw new UnauthorizedAccessException("The Pyloros library requires a directly mounted local disk.");
-        }
+        uint length = QueryDriveMapping(root[..2], ref MemoryMarshal.GetReference(targets), (uint)targets.Length);
+        if (length == 0)
+            throw LastError("Could not verify the Pyloros drive mapping.");
+        if (length > targets.Length || !IsDirectLocalDrive(type, targets[..(int)length]))
+            throw new UnauthorizedAccessException("The Pyloros library requires a directly mounted local disk.");
     }
 
     internal static bool IsDirectLocalDrive(DriveType type, ReadOnlySpan<char> targets)
@@ -112,24 +110,25 @@ internal static class WindowsNativeLibrary
     {
         string parent = Path.GetDirectoryName(path)
             ?? throw new ArgumentException("The native library path must name a file.", nameof(path));
-        var chain = new Stack<string>();
+        var chain = new List<string>();
         for (string? directory = parent; directory is not null; directory = Path.GetDirectoryName(directory))
-            chain.Push(directory);
+            chain.Add(directory);
 
         var handles = new DirectoryHandles();
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
             SecurityIdentifier user = identity.User ?? throw new UnauthorizedAccessException("Missing current user SID.");
-            while (chain.TryPop(out string? directory))
+            for (int i = chain.Count - 1; i >= 0; i--)
             {
+                string directory = chain[i];
                 // Request directory data access so the no-delete share applies to this handle.
                 SafeFileHandle handle = OpenCheckedHandle(directory, ReadControl | ReadAttributes | ListDirectory,
                     FileShare.Read | FileShare.Write, BackupSemantics | OpenReparsePoint);
                 handles.Add(handle);
                 VerifyLocalObject(directory, handle, isDirectory: true);
                 uint forbidden = ChangeIdentity | DeleteChild;
-                if (chain.Count == 0)
+                if (i == 0)
                     forbidden |= WriteData;
                 VerifyDescriptor(handle, user, forbidden);
             }
@@ -150,25 +149,22 @@ internal static class WindowsNativeLibrary
         VerifyDescriptor(handle, user, ChangeIdentity | WriteData | AppendData);
     }
 
-    private static unsafe void VerifyLocalObject(string path, SafeFileHandle handle, bool isDirectory)
+    private static void VerifyLocalObject(string path, SafeFileHandle handle, bool isDirectory)
     {
-        AttributeTag tag = default;
-        if (GetFileInformation(handle, FileAttributeTagInfo, &tag, (uint)sizeof(AttributeTag)) == 0)
+        if (GetFileAttributeTag(handle, FileAttributeTagInfo, out AttributeTag tag, (uint)Unsafe.SizeOf<AttributeTag>()) == 0)
             throw LastError("Could not verify Pyloros path attributes.");
-        if ((tag.Attributes & FileAttributes.ReparsePoint) != 0
-            || ((tag.Attributes & FileAttributes.Directory) != 0) != isDirectory)
+        var attributes = (FileAttributes)tag.Attributes;
+        if ((attributes & FileAttributes.ReparsePoint) != 0
+            || ((attributes & FileAttributes.Directory) != 0) != isDirectory)
         {
             throw new UnauthorizedAccessException("The Pyloros path changed during validation.");
         }
 
         var buffer = new char[PathBufferSize];
-        fixed (char* output = buffer)
-        {
-            uint length = GetFilePath(handle, output, PathBufferSize, 0);
-            string actual = ReadLocalPath(buffer, length);
-            if (!string.Equals(path, actual, StringComparison.OrdinalIgnoreCase))
-                throw new UnauthorizedAccessException("The Pyloros handle resolved to a different path.");
-        }
+        uint length = GetFilePath(handle, buffer, PathBufferSize, 0);
+        string actual = ReadLocalPath(buffer, length);
+        if (!string.Equals(path, actual, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("The Pyloros handle resolved to a different path.");
     }
 
     private static string ReadLocalPath(char[] buffer, uint length)
@@ -242,24 +238,20 @@ internal static class WindowsNativeLibrary
         return module != 0 ? module : throw LastError("Could not load the Pyloros native module.");
     }
 
-    internal static unsafe void VerifyLoadedImage(nint module, SafeFileHandle expected)
+    internal static void VerifyLoadedImage(nint module, SafeFileHandle expected)
     {
         var buffer = new char[PathBufferSize];
-        string path;
-        fixed (char* output = buffer)
-            path = ReadLocalPath(buffer, GetModulePath(module, output, PathBufferSize));
+        string path = ReadLocalPath(buffer, GetModulePath(module, buffer, PathBufferSize));
         using SafeFileHandle actual = OpenCheckedHandle(path, ReadAttributes,
             FileShare.Read | FileShare.Delete, OpenReparsePoint);
         if (!SameFile(expected, actual))
             throw new BadImageFormatException("The loaded Pyloros module does not match the verified file.");
     }
 
-    internal static unsafe bool SameFile(SafeFileHandle first, SafeFileHandle second)
+    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
     {
-        FileIdentity a = default;
-        FileIdentity b = default;
-        if (GetFileInformation(first, FileIdInfo, &a, (uint)sizeof(FileIdentity)) == 0
-            || GetFileInformation(second, FileIdInfo, &b, (uint)sizeof(FileIdentity)) == 0)
+        if (GetFileIdentity(first, FileIdInfo, out FileIdentity a, (uint)Unsafe.SizeOf<FileIdentity>()) == 0
+            || GetFileIdentity(second, FileIdInfo, out FileIdentity b, (uint)Unsafe.SizeOf<FileIdentity>()) == 0)
         {
             throw LastError("Could not read the Pyloros file identity.");
         }

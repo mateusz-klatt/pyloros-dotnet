@@ -22,7 +22,7 @@ internal static partial class WindowsLoaderInterop
     [StructLayout(LayoutKind.Sequential)]
     internal struct AttributeTag
     {
-        internal FileAttributes Attributes;
+        internal uint Attributes;
         internal uint Tag;
     }
 
@@ -45,19 +45,23 @@ internal static partial class WindowsLoaderInterop
 
     [LibraryImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static unsafe partial uint QueryDriveMapping(string drive, char* buffer, uint capacity);
+    internal static partial uint QueryDriveMapping(string drive, ref char buffer, uint capacity);
 
     [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static unsafe partial int GetFileInformation(SafeFileHandle file, int infoClass, void* info, uint size);
+    internal static partial int GetFileAttributeTag(SafeFileHandle file, int infoClass, out AttributeTag info, uint size);
 
-    [LibraryImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true)]
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static unsafe partial uint GetFilePath(SafeFileHandle file, char* buffer, uint capacity, uint flags);
+    internal static partial int GetFileIdentity(SafeFileHandle file, int infoClass, out FileIdentity info, uint size);
 
-    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleFileNameW", SetLastError = true)]
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    internal static unsafe partial uint GetModulePath(nint module, char* buffer, uint capacity);
+    internal static partial uint GetFilePath(SafeFileHandle file, [Out] char[] buffer, uint capacity, uint flags);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleFileNameW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial uint GetModulePath(nint module, [Out] char[] buffer, uint capacity);
 
     [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
