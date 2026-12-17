@@ -1,4 +1,5 @@
 #include <pyloros/pyloros.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -11,19 +12,30 @@ static const pyloros_attempt_t attempt_id = UINT64_C(0x200000007);
 static const uint64_t prompt_id = UINT64_C(0x300000009);
 static bool client_live;
 static bool attempt_live;
-static pyloros_state_t state;
+static atomic_int state;
+static bool prompt_was_read;
 
 enum fixture_case {
     NORMAL, EARLY, UNACKED, HANG, BAD_HOST, BAD_CODE, BAD_LENGTH, BAD_FLAGS,
     BAD_KEY, BAD_PROFILE, UNKNOWN_STATE, BAD_REFUSAL, ACK_ERROR, ACK_RESOLVED,
-    DELAYED_PROMPT, FAILED_PROMPT, TIMED_OUT, FAILED_POLL, INVALID_ATTEMPT
+    DELAYED_PROMPT, FAILED_PROMPT, TIMED_OUT, FAILED_POLL, INVALID_ATTEMPT,
+    RAW_NEGATIVE_ONE, RAW_NEGATIVE_TWO, RAW_NEGATIVE_THREE, BAD_RESULT_SIZE,
+    BAD_PROMPT_SIZE, PROMPT_EXPIRES, VERIFIED_DURING_CANCEL
 };
+enum { FIXTURE_ACKED_PENDING = 99 };
 static enum fixture_case scenario;
 static const char *const account_names[] = {
     "abi", "early", "unacked", "hang", "bad-host", "bad-code", "bad-length", "bad-flags",
     "bad-key", "bad-profile", "unknown", "bad-refusal", "ack-error", "ack-resolved",
-    "delayed-prompt", "failed-prompt", "timeout", "failed-poll", "invalid-attempt"
+    "delayed-prompt", "failed-prompt", "timeout", "failed-poll", "invalid-attempt",
+    "raw-negative-one", "raw-negative-two", "raw-negative-three", "bad-result-size",
+    "bad-prompt-size", "prompt-expires", "verified-during-cancel"
 };
+
+PYLOROS_API int32_t PYLOROS_CALL pyloros_test_waiting_after_ack(void)
+{
+    return atomic_load(&state) == FIXTURE_ACKED_PENDING;
+}
 
 #define SIZE_OF(type) ((int32_t)sizeof(type))
 #define OFFSET_OF(type, field) ((int32_t)offsetof(type, field))
@@ -113,12 +125,16 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
         return PYLOROS_OK;
     }
     attempt_live = true;
+    prompt_was_read = false;
     switch (scenario) {
     case UNACKED: state = PYLOROS_VERIFIED; break;
     case HANG: state = PYLOROS_PENDING; break;
     case UNKNOWN_STATE: state = 999; break;
     case BAD_REFUSAL: state = PYLOROS_REJECTED; break;
     case TIMED_OUT: state = PYLOROS_TIMEOUT; break;
+    case RAW_NEGATIVE_ONE: state = -1; break;
+    case RAW_NEGATIVE_TWO: state = -2; break;
+    case RAW_NEGATIVE_THREE: state = -3; break;
     default: state = PYLOROS_PROMPT; break;
     }
     *out_attempt = attempt_id;
@@ -133,12 +149,18 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(pyloros_attempt_t attempt, pyloro
     if (out->struct_size != sizeof(*out)) {
         return PYLOROS_E_ABI;
     }
-    out->state = state;
-    out->key_index = state == PYLOROS_VERIFIED ? 0 : PYLOROS_NO_KEY;
-    out->profile = state == PYLOROS_VERIFIED ? PYLOROS_PROFILE_PIV_P256 : 0;
+    int observed = atomic_load(&state);
+    if (scenario == PROMPT_EXPIRES && prompt_was_read && observed == PYLOROS_PROMPT) {
+        int expected = PYLOROS_PROMPT;
+        atomic_compare_exchange_strong(&state, &expected, PYLOROS_PROMPT_NOT_SHOWN);
+        observed = atomic_load(&state);
+    }
+    out->state = observed == FIXTURE_ACKED_PENDING ? PYLOROS_PENDING : observed;
+    out->key_index = observed == PYLOROS_VERIFIED ? 0 : PYLOROS_NO_KEY;
+    out->profile = observed == PYLOROS_VERIFIED ? PYLOROS_PROFILE_PIV_P256 : 0;
     out->flags = 0;
     out->reserved = 0;
-    if (state == PYLOROS_VERIFIED) {
+    if (observed == PYLOROS_VERIFIED) {
         if (scenario == EARLY) out->flags = PYLOROS_RESULT_RESPONSE_BEFORE_ACK;
         if (scenario == BAD_FLAGS) out->flags = 8;
         if (scenario == BAD_KEY) out->key_index = 1;
@@ -147,6 +169,7 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(pyloros_attempt_t attempt, pyloro
     if (scenario == BAD_REFUSAL) {
         out->key_index = 0;
     }
+    if (scenario == BAD_RESULT_SIZE) out->struct_size--;
     return PYLOROS_OK;
 }
 
@@ -161,14 +184,15 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(pyloros_attempt_t attempt, 
     if (state != PYLOROS_PROMPT) {
         return PYLOROS_E_NO_PROMPT;
     }
-    if (scenario == DELAYED_PROMPT) {
-        scenario = NORMAL;
+    if (scenario == DELAYED_PROMPT && !prompt_was_read) {
+        prompt_was_read = true;
         return PYLOROS_E_NO_PROMPT;
     }
     if (scenario == FAILED_PROMPT) {
         return PYLOROS_E_INTERNAL;
     }
-    out->remaining_ms = 9000;
+    prompt_was_read = true;
+    out->remaining_ms = scenario == PROMPT_EXPIRES ? 100 : 9000;
     out->prompt_id = prompt_id;
     out->host_size = 14;
     out->code_size = 9;
@@ -177,6 +201,7 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_get_prompt(pyloros_attempt_t attempt, 
     if (scenario == BAD_HOST) out->server_dns[0] = 10;
     if (scenario == BAD_CODE) out->comparison_code[0] = 10;
     if (scenario == BAD_LENGTH) out->host_size = UINT32_MAX;
+    if (scenario == BAD_PROMPT_SIZE) out->struct_size--;
     return PYLOROS_OK;
 }
 
@@ -191,11 +216,13 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_ack_prompt(pyloros_attempt_t attempt, 
     if (scenario == ACK_ERROR) {
         return PYLOROS_E_INTERNAL;
     }
-    if (scenario == ACK_RESOLVED) {
-        state = PYLOROS_REJECTED;
+    int expected = PYLOROS_PROMPT;
+    int next = scenario == VERIFIED_DURING_CANCEL ? FIXTURE_ACKED_PENDING :
+        (scenario == ACK_RESOLVED ? PYLOROS_REJECTED : PYLOROS_VERIFIED);
+    if (!atomic_compare_exchange_strong(&state, &expected, next)) {
         return PYLOROS_E_RESOLVED;
     }
-    state = PYLOROS_VERIFIED;
+    if (scenario == ACK_RESOLVED) return PYLOROS_E_RESOLVED;
     return PYLOROS_OK;
 }
 
@@ -204,8 +231,14 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_cancel(pyloros_attempt_t attempt)
     if (!attempt_live || attempt != attempt_id) {
         return PYLOROS_E_HANDLE;
     }
-    state = PYLOROS_CANCELLED;
-    return PYLOROS_OK;
+    int observed = atomic_load(&state);
+    do {
+        if (observed >= PYLOROS_VERIFIED) return PYLOROS_E_RESOLVED;
+        int next = observed == FIXTURE_ACKED_PENDING ? PYLOROS_VERIFIED : PYLOROS_CANCELLED;
+        if (atomic_compare_exchange_weak(&state, &observed, next)) {
+            return next == PYLOROS_CANCELLED ? PYLOROS_OK : PYLOROS_E_RESOLVED;
+        }
+    } while (true);
 }
 
 pyloros_rc_t PYLOROS_CALL pyloros_attempt_release(pyloros_attempt_t attempt)

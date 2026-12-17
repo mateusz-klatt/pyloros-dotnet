@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace Pyloros.Interop.Tests;
@@ -26,6 +27,11 @@ public sealed partial class InteropTests
     [InlineData("ack-error", false, AuthenticationStatus.ContractError)]
     [InlineData("ack-resolved", false, AuthenticationStatus.Rejected)]
     [InlineData("unknown", false, AuthenticationStatus.ContractError)]
+    [InlineData("raw-negative-one", false, AuthenticationStatus.ContractError)]
+    [InlineData("raw-negative-two", false, AuthenticationStatus.ContractError)]
+    [InlineData("raw-negative-three", false, AuthenticationStatus.ContractError)]
+    [InlineData("bad-result-size", false, AuthenticationStatus.ContractError)]
+    [InlineData("bad-prompt-size", false, AuthenticationStatus.ProtocolError)]
     [InlineData("timeout", false, AuthenticationStatus.Timeout)]
     public async Task ManagedClientValidatesDisplayAndResult(string account, bool allowEarly,
         AuthenticationStatus expected)
@@ -35,6 +41,7 @@ public sealed partial class InteropTests
         var result = await client.AuthenticateAsync(Request(account, allowEarly), (prompt, _) =>
         {
             Assert.Equal(new ApprovalPrompt("reader.invalid", "1234-5678", TimeSpan.FromSeconds(9)), prompt);
+            Assert.DoesNotContain(prompt.ComparisonCode, prompt.ToString(), StringComparison.Ordinal);
             Assert.Equal(1, ++displayed);
             Assert.False(client.Drain(TimeSpan.Zero));
             return ValueTask.CompletedTask;
@@ -62,9 +69,11 @@ public sealed partial class InteropTests
     public async Task DisplayFailurePreventsAcknowledgement()
     {
         using var client = OpenManagedClient();
+        var error = new InvalidOperationException("Display failed");
         var result = await client.AuthenticateAsync(Request(),
-            (_, _) => ValueTask.FromException(new InvalidOperationException("Display failed")));
+            (_, _) => ValueTask.FromException(error));
         Assert.Equal(AuthenticationStatus.DisplayFailed, result.Status);
+        Assert.Same(error, result.DisplayException);
         Assert.True(client.Drain(TimeSpan.Zero));
     }
 
@@ -90,6 +99,73 @@ public sealed partial class InteropTests
             TimeSpan.FromMilliseconds(40));
         Assert.Equal(AuthenticationStatus.ContractError, result.Status);
         Assert.True(client.Drain(TimeSpan.Zero));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SynchronousDisplayDoesNotHoldUpAttempt(bool cancel)
+    {
+        using var client = OpenManagedClient();
+        using var cancellation = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TimeSpan limit = TimeSpan.FromSeconds(5);
+        var attempt = client.AuthenticateAsync(Request(cancel ? "abi" : "prompt-expires"), (_, token) =>
+        {
+            using var registration = token.Register(() => stopped.TrySetResult());
+            entered.TrySetResult();
+            resumed.Task.GetAwaiter().GetResult();
+            return ValueTask.CompletedTask;
+        }, limit, cancellation.Token);
+
+        try
+        {
+            await entered.Task.WaitAsync(limit);
+            if (cancel)
+            {
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attempt.WaitAsync(limit));
+            }
+            else
+            {
+                Assert.Equal(AuthenticationStatus.PromptNotShown, (await attempt.WaitAsync(limit)).Status);
+            }
+            await stopped.Task.WaitAsync(limit);
+            Assert.True(client.Drain(TimeSpan.Zero));
+        }
+        finally
+        {
+            resumed.TrySetResult();
+        }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int WaitingAfterAck();
+
+    [Fact]
+    public async Task NativeVerificationWinsCancellationRaceAfterAck()
+    {
+        using var client = OpenManagedClient();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        nint library = NativeLibrary.Load(FixturePath("pyloros"));
+        try
+        {
+            var waiting = Marshal.GetDelegateForFunctionPointer<WaitingAfterAck>(
+                NativeLibrary.GetExport(library, "pyloros_test_waiting_after_ack"));
+            var attempt = client.AuthenticateAsync(Request("verified-during-cancel"),
+                (_, _) => ValueTask.CompletedTask, cancellation.Token);
+            while (waiting() == 0 && !attempt.IsCompleted)
+                await Task.Delay(10, cancellation.Token);
+            cancellation.Cancel();
+            Assert.True((await attempt).IsVerified);
+            Assert.True(client.Drain(TimeSpan.Zero));
+        }
+        finally
+        {
+            NativeLibrary.Free(library);
+        }
     }
 
     [Theory]
