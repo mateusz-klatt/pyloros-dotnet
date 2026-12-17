@@ -61,9 +61,37 @@ internal static class WindowsNativeLibrary
         }
         string fullPath = Path.GetFullPath(path);
         string root = Path.GetPathRoot(fullPath)!;
-        if (GetDriveType(root) is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom))
-            throw new UnauthorizedAccessException("The Pyloros library must reside on a local disk.");
+        VerifyDriveRoot(root);
         return fullPath;
+    }
+
+    private static unsafe void VerifyDriveRoot(string root)
+    {
+        DriveType type = GetDriveType(root);
+        Span<char> targets = stackalloc char[1024];
+        fixed (char* output = targets)
+        {
+            uint length = QueryDriveMapping(root[..2], output, (uint)targets.Length);
+            if (length == 0)
+                throw LastError("Could not verify the Pyloros drive mapping.");
+            if (length > targets.Length || !IsDirectLocalDrive(type, targets[..(int)length]))
+                throw new UnauthorizedAccessException("The Pyloros library requires a directly mounted local disk.");
+        }
+    }
+
+    internal static bool IsDirectLocalDrive(DriveType type, ReadOnlySpan<char> targets)
+    {
+        if (type is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom))
+            return false;
+
+        // QueryDosDevice returns the current mapping first, then any older mappings.
+        int end = targets.IndexOf('\0');
+        const string prefix = @"\Device\";
+        if (end <= prefix.Length || !targets[..end].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // A mapping into a subdirectory would hide real parents from the ACL walk.
+        return targets[prefix.Length..end].IndexOfAny('\\', '/') < 0;
     }
 
     internal sealed class DirectoryHandles : IDisposable

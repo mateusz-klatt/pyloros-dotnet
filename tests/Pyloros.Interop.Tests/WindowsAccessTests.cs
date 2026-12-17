@@ -68,6 +68,21 @@ public sealed class WindowsAccessTests
     }
 
     [WindowsFact]
+    public void OnlyTheCurrentDirectLocalDeviceMappingIsAccepted()
+    {
+        const string localVolume = "\\Device\\HarddiskVolume7\0";
+        const string mappedDirectory = "\\??\\C:\\Fixtures\0";
+        const string prefixedDirectory = "\\Device\\HarddiskVolume7\\Fixtures\0";
+
+        Assert.True(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Fixed, localVolume + mappedDirectory));
+        Assert.False(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Fixed, mappedDirectory + localVolume));
+        Assert.False(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Fixed, prefixedDirectory));
+        Assert.False(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Network, localVolume));
+        Assert.False(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Unknown, localVolume));
+        Assert.False(WindowsNativeLibrary.IsDirectLocalDrive(DriveType.Fixed, localVolume.TrimEnd('\0')));
+    }
+
+    [WindowsFact]
     public void LoadedFixtureMustMatchTheOriginalFile()
     {
         string fixtureDirectory = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")

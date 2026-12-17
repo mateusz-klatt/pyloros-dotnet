@@ -11,6 +11,7 @@ public static class PylorosNativeLibrary
     /// <remarks>
     /// Call before opening a client. The module and verified file stay open for the process lifetime.
     /// Load this assembly in the default assembly load context.
+    /// On Windows, use a long path on a directly mounted local volume.
     /// On Linux and macOS, supply a path in a trusted, stable directory.
     /// </remarks>
     public static void Load(string libraryPath, ReadOnlySpan<byte> expectedSha256)

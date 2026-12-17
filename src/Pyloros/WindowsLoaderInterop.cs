@@ -43,6 +43,10 @@ internal static partial class WindowsLoaderInterop
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     internal static partial DriveType GetDriveType(string root);
 
+    [LibraryImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static unsafe partial uint QueryDriveMapping(string drive, char* buffer, uint capacity);
+
     [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     internal static unsafe partial int GetFileInformation(SafeFileHandle file, int infoClass, void* info, uint size);
