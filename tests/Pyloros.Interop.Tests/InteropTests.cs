@@ -4,10 +4,13 @@ using Xunit;
 
 namespace Pyloros.Interop.Tests;
 
+[Trait("Category", "Mock")]
 public sealed unsafe class InteropTests
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate nint ReadNativeLayout(out int count);
+
+    static InteropTests() => Native.Register(FixturePath("pyloros"));
 
     [Fact]
     public void ManagedFieldsMatchFrozenAbi()
@@ -27,11 +30,10 @@ public sealed unsafe class InteropTests
     [Fact]
     public void CompatibleFixtureRunsThroughNativeCallsAndDisposal()
     {
-        Native.Register(FixturePath("pyloros"));
         Check(Native.AbiVersion() == Native.RequiredAbi, "ABI version");
         using (var client = OpenClient())
         {
-            using (var attempt = StartAttempt(client))
+            using (var attempt = StartAttempt(client, "abi"u8))
             {
                 Poll(attempt, 2, uint.MaxValue, 0);
                 var prompt = new Prompt { StructSize = (uint)sizeof(Prompt) };
@@ -40,11 +42,12 @@ public sealed unsafe class InteropTests
                 Check(prompt.HostSize == 14 && prompt.CodeSize == 9, "prompt lengths");
                 Check(Encoding.ASCII.GetString(((ReadOnlySpan<byte>)prompt.Host)[..14]) == "reader.invalid", "prompt host");
                 Check(Encoding.ASCII.GetString(((ReadOnlySpan<byte>)prompt.Code)[..9]) == "1234-5678", "prompt code");
-                Check(Native.AttemptAckPrompt(attempt, prompt.Id) == 0, "ack_prompt");
+                Check(attempt.AcknowledgeDisplayedPrompt(prompt.Id + 1) != 0, "wrong prompt ID");
+                Check(attempt.AcknowledgeDisplayedPrompt(prompt.Id) == 0, "ack_prompt");
                 Poll(attempt, 100, 0, 1);
             }
 
-            using (var attempt = StartAttempt(client))
+            using (var attempt = StartAttempt(client, "abi"u8))
             {
                 Check(Native.AttemptCancel(attempt) == 0, "cancel");
                 Poll(attempt, 106, uint.MaxValue, 0);
@@ -54,6 +57,36 @@ public sealed unsafe class InteropTests
         }
 
         using var reopened = OpenClient();
+    }
+
+    [Theory]
+    [InlineData(false, AttemptHandle.EarlyResponse, uint.MaxValue, 0u, 0u)]
+    [InlineData(true, 100, 0u, 1u, 1u)]
+    public void EarlyResponsesRequireOptIn(bool allowEarly, int state, uint keyIndex, uint profile, uint flags)
+    {
+        using var client = OpenClient();
+        using var attempt = StartAttempt(client, "early"u8, allowEarly);
+        var prompt = new Prompt { StructSize = (uint)sizeof(Prompt) };
+        Check(Native.AttemptGetPrompt(attempt, ref prompt) == 0, "get_prompt");
+        Check(attempt.AcknowledgeDisplayedPrompt(prompt.Id) == 0, "ack_prompt");
+        Poll(attempt, state, keyIndex, profile, flags);
+    }
+
+    [Fact]
+    public void VerificationRequiresAnObservedAcknowledgementEvenWithOptIn()
+    {
+        using var client = OpenClient();
+        using var attempt = StartAttempt(client, "unacked"u8, allowResponseBeforeAck: true);
+        Check(attempt.AcknowledgeDisplayedPrompt(0x30000000AUL) != 0, "wrong prompt ID");
+        Poll(attempt, AttemptHandle.ContractError, uint.MaxValue, 0);
+    }
+
+    [Fact]
+    public void InvalidAttemptDoesNotReturnProof()
+    {
+        using var attempt = AttemptHandle.Adopt(1);
+        Check(attempt.Poll(out Result result) != 0, "invalid attempt");
+        Check(result.State == 0 && result.Flags == 0, "no result on native error");
     }
 
     private static string FixturePath(string name)
@@ -75,30 +108,30 @@ public sealed unsafe class InteropTests
         return ClientHandle.Adopt(id);
     }
 
-    private static AttemptHandle StartAttempt(ClientHandle client)
+    private static AttemptHandle StartAttempt(ClientHandle client, ReadOnlySpan<byte> accountName,
+        bool allowResponseBeforeAck = false)
     {
-        fixed (byte* account = "abi"u8)
+        fixed (byte* account = accountName)
         fixed (byte* pem = "mock"u8)
         {
             var key = new Key { Profile = 1, Pem = new Bytes { Data = (nint)pem, Size = 4 } };
             var start = new Start
             {
                 StructSize = (uint)sizeof(Start), TimeoutMs = 12000,
-                Account = new Bytes { Data = (nint)account, Size = 3 },
+                Account = new Bytes { Data = (nint)account, Size = checked((uint)accountName.Length) },
                 Keys = (nint)(&key), KeyCount = 1, AllowedProfiles = 1,
             };
             Check(Native.AttemptStart(client, in start, out nuint id) == 0, "attempt_start");
             Check((ulong)id == 0x200000007UL, "64-bit attempt handle");
-            return AttemptHandle.Adopt(id);
+            return allowResponseBeforeAck ? AttemptHandle.Adopt(id, true) : AttemptHandle.Adopt(id);
         }
     }
 
-    private static void Poll(AttemptHandle attempt, int state, uint keyIndex, uint profile)
+    private static void Poll(AttemptHandle attempt, int state, uint keyIndex, uint profile, uint flags = 0)
     {
-        var result = new Result { StructSize = (uint)sizeof(Result) };
-        Check(Native.AttemptPoll(attempt, ref result) == 0, "attempt_poll");
+        Check(attempt.Poll(out Result result) == 0, "attempt_poll");
         Check(result.State == state && result.KeyIndex == keyIndex && result.Profile == profile &&
-              result.Flags == 0 && result.Reserved == 0, "result layout and state");
+              result.Flags == flags && result.Reserved == 0, "result layout and state");
     }
 
     private static void CheckLayout()

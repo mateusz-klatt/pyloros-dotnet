@@ -11,6 +11,7 @@ static const pyloros_attempt_t attempt_id = UINT64_C(0x200000007);
 static const uint64_t prompt_id = UINT64_C(0x300000009);
 static bool client_live;
 static bool attempt_live;
+static bool response_before_ack;
 static pyloros_state_t state;
 
 #define SIZE_OF(type) ((int32_t)sizeof(type))
@@ -67,16 +68,23 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_start(
         return PYLOROS_E_HANDLE;
     }
     if (input->struct_size != sizeof(*input) || input->timeout_ms != 12000 ||
-        input->account_utf8.size != 3 || input->account_utf8.reserved != 0 ||
-        memcmp(input->account_utf8.data, "abi", 3) != 0 || input->key_count != 1 ||
+        input->account_utf8.data == NULL || input->account_utf8.reserved != 0 || input->key_count != 1 ||
         input->allowed_profiles != PYLOROS_PROFILE_PIV_P256 ||
         input->keys[0].profile != PYLOROS_PROFILE_PIV_P256 || input->keys[0].reserved != 0 ||
         input->keys[0].public_key_pem.size != 4 || input->keys[0].public_key_pem.reserved != 0 ||
         memcmp(input->keys[0].public_key_pem.data, "mock", 4) != 0) {
         return PYLOROS_E_ARGUMENT;
     }
+    const pyloros_bytes_v1 account = input->account_utf8;
+    const bool ordinary = account.size == 3 && memcmp(account.data, "abi", 3) == 0;
+    const bool early = account.size == 5 && memcmp(account.data, "early", 5) == 0;
+    const bool missing_ack = account.size == 7 && memcmp(account.data, "unacked", 7) == 0;
+    if (!ordinary && !early && !missing_ack) {
+        return PYLOROS_E_ARGUMENT;
+    }
     attempt_live = true;
-    state = PYLOROS_PROMPT;
+    response_before_ack = early;
+    state = missing_ack ? PYLOROS_VERIFIED : PYLOROS_PROMPT;
     *out_attempt = attempt_id;
     return PYLOROS_OK;
 }
@@ -92,7 +100,7 @@ pyloros_rc_t PYLOROS_CALL pyloros_attempt_poll(pyloros_attempt_t attempt, pyloro
     out->state = state;
     out->key_index = state == PYLOROS_VERIFIED ? 0 : PYLOROS_NO_KEY;
     out->profile = state == PYLOROS_VERIFIED ? PYLOROS_PROFILE_PIV_P256 : 0;
-    out->flags = 0;
+    out->flags = state == PYLOROS_VERIFIED && response_before_ack ? PYLOROS_RESULT_RESPONSE_BEFORE_ACK : 0;
     out->reserved = 0;
     return PYLOROS_OK;
 }

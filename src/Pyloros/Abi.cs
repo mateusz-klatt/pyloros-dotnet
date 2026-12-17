@@ -77,8 +77,57 @@ internal sealed class ClientHandle : SafeHandleZeroOrMinusOneIsInvalid
 
 internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
-    private AttemptHandle(nuint id) : base(true) => SetHandle((nint)id);
-    internal static AttemptHandle Adopt(nuint id) => new(id);
+    internal const int EarlyResponse = -1;
+    internal const int ContractError = -2;
+    private const int Verified = 100;
+    private const uint ResponseBeforeAck = 1;
+
+    private readonly object gate = new();
+    private readonly bool allowResponseBeforeAck;
+    private bool acknowledged;
+
+    private AttemptHandle(nuint id, bool allowResponseBeforeAck) : base(true)
+    {
+        this.allowResponseBeforeAck = allowResponseBeforeAck;
+        SetHandle((nint)id);
+    }
+
+    internal static AttemptHandle Adopt(nuint id, bool allowResponseBeforeAck = false) =>
+        new(id, allowResponseBeforeAck);
+
+    // Call only after the application has displayed the prompt.
+    internal int AcknowledgeDisplayedPrompt(ulong promptId)
+    {
+        lock (gate)
+        {
+            int status = Native.AttemptAckPrompt(this, promptId);
+            if (status == 0)
+                acknowledged = true;
+            return status;
+        }
+    }
+
+    internal int Poll(out Result result)
+    {
+        lock (gate)
+        {
+            result = new Result { StructSize = (uint)Unsafe.SizeOf<Result>() };
+            int status = Native.AttemptPoll(this, ref result);
+            if (status != 0)
+                result = default;
+            else if (result.State == Verified)
+            {
+                if (!acknowledged)
+                    result = Refusal(result.StructSize, ContractError);
+                else if (!allowResponseBeforeAck && (result.Flags & ResponseBeforeAck) != 0)
+                    result = Refusal(result.StructSize, EarlyResponse);
+            }
+            return status;
+        }
+    }
+
+    private static Result Refusal(uint structSize, int state) =>
+        new() { StructSize = structSize, State = state, KeyIndex = uint.MaxValue };
 
     protected override bool ReleaseHandle() => Native.AttemptRelease((nuint)handle) == 0;
 }
