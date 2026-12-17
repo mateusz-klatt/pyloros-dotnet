@@ -13,6 +13,12 @@ public sealed unsafe class InteropTests
     static InteropTests() => Native.Register(FixturePath("pyloros"));
 
     [Fact]
+    public void ManagedAssemblyCanShareADirectoryWithTheNativeLibrary()
+    {
+        Assert.Equal("Pyloros.Managed", typeof(AttemptHandle).Assembly.GetName().Name);
+    }
+
+    [Fact]
     public void ManagedFieldsMatchFrozenAbi()
     {
         Check(Environment.Is64BitProcess, "64-bit process required");
