@@ -52,6 +52,8 @@ public sealed class TrayCoreTests
         foreach (string bad in invalid)
             Assert.False(TrayProtocol.TryParseEvent(bad, out _));
 
+        Assert.Equal("""{"type":"displayed","id":42}""", TrayProtocol.FormatCommand(TrayCommand.Displayed(42)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayProtocol.FormatCommand(TrayCommand.Displayed(0)));
         Assert.Equal("""{"type":"reject","id":42}""", TrayProtocol.FormatCommand(TrayCommand.Reject(42)));
         Assert.Equal("""{"type":"shutdown"}""", TrayProtocol.FormatCommand(TrayCommand.Shutdown()));
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayProtocol.FormatCommand(TrayCommand.Reject(0)));
@@ -67,6 +69,11 @@ public sealed class TrayCoreTests
         var ready = sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
         Assert.Equal(ProxyStatus.Running, ready.Status);
         Assert.Equal("127.0.0.1:8443", ready.ListenAddress);
+        Assert.True(ready.SessionLocked);
+        Assert.Equal(TrayCommand.Reject(9), sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 9, ClientHost: "holzera",
+            ComparisonCode: "2345-6789", RemainingMs: 15000)).OutgoingCommand);
+        Assert.False(sm.OnSessionUnlocked().SessionLocked);
 
         // Active request while unlocked -> displayed, no outgoing reject.
         var req = sm.HandleEvent(new ProxyEvent(
@@ -95,7 +102,8 @@ public sealed class TrayCoreTests
             ProxyEventKind.Requested, RequestId: 12, ClientHost: "holzera",
             ComparisonCode: "ABCD-EFGH", RemainingMs: 12000));
         Assert.NotNull(req2.ActiveApproval);
-        var userReject = sm.RejectActiveRequest();
+        Assert.Null(sm.RejectRequest(11).OutgoingCommand);
+        var userReject = sm.RejectRequest(12);
         Assert.Null(userReject.ActiveApproval);
         Assert.Equal(TrayCommand.Reject(12), userReject.OutgoingCommand);
 
@@ -146,7 +154,7 @@ public sealed class TrayCoreTests
 
         var readyTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
         var promptTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rejectedTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         supervisor.StateChanged += transition =>
         {
@@ -155,10 +163,11 @@ public sealed class TrayCoreTests
             if (transition.ActiveApproval is { RequestId: 99 })
                 promptTcs.TrySetResult(transition);
             if (promptTcs.Task.IsCompleted && transition.ActiveApproval is null && transition.Status == ProxyStatus.Running)
-                rejectedTcs.TrySetResult(transition);
+                completedTcs.TrySetResult(transition);
         };
 
         string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        supervisor.OnSessionUnlocked();
         supervisor.Start(new ProxyLaunchOptions(
             ExecutablePath: dotnet,
             ConfigPath: "ignored-in-fake-proxy",
@@ -171,13 +180,37 @@ public sealed class TrayCoreTests
         Assert.Equal("holzera", prompt.ActiveApproval!.ClientHost);
         Assert.Equal("ABCD-EFGH", prompt.ActiveApproval.ComparisonCode);
 
-        supervisor.RejectActiveRequest();
-        StateTransition rejected = await rejectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Null(rejected.ActiveApproval);
+        Assert.False(completedTcs.Task.IsCompleted);
+        supervisor.AcknowledgeDisplayed(prompt.ActiveApproval);
+        StateTransition completed = await completedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(completed.ActiveApproval);
+        Assert.Contains(sm.GetRecentActivity(), entry => entry.Summary.StartsWith("Approved ", StringComparison.Ordinal));
 
         await supervisor.StopAsync(TimeSpan.FromSeconds(5));
         Assert.False(supervisor.IsRunning);
         Assert.Equal(ProxyStatus.Stopped, sm.Status);
+    }
+
+    [Fact]
+    public async Task SupervisorStopsChildOnOversizedEvent()
+    {
+        using var supervisor = new ProxySupervisor(new TrayStateMachine());
+        var stopped = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        supervisor.StateChanged += transition =>
+        {
+            if (transition.Status == ProxyStatus.Error)
+                stopped.TrySetResult(transition);
+        };
+        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        supervisor.Start(new ProxyLaunchOptions(
+            ExecutablePath: dotnet,
+            ConfigPath: "ignored-in-fake-proxy",
+            ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, "--invalid-proxy"]));
+
+        StateTransition error = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("invalid proxy event stream", error.LastError);
+        Assert.Null(error.ActiveApproval);
+        Assert.False(supervisor.IsRunning);
     }
 
     private sealed class InMemoryRunKeyStore : IRunKeyStore
@@ -193,7 +226,14 @@ internal static class FakeProxyEntry
 {
     internal static int Main(string[] args)
     {
-        if (args.Length != 1 || args[0] != "--fake-proxy")
+        if (args is ["--invalid-proxy"])
+        {
+            Console.Out.Write(new string('a', TrayProtocol.MaxLineLength + 2));
+            Console.Out.Flush();
+            Console.In.ReadLine();
+            return 0;
+        }
+        if (args is not ["--fake-proxy"])
             return 2;
 
         Console.Out.WriteLine("""{"type":"ready","listen":"127.0.0.1:8443"}""");
@@ -209,6 +249,12 @@ internal static class FakeProxyEntry
             {
                 ulong id = doc.RootElement.GetProperty("id").GetUInt64();
                 Console.Out.WriteLine($$"""{"type":"rejected","id":{{id}},"client":"holzera"}""");
+                Console.Out.Flush();
+            }
+            else if (type == "displayed")
+            {
+                ulong id = doc.RootElement.GetProperty("id").GetUInt64();
+                Console.Out.WriteLine($$"""{"type":"approved","id":{{id}},"client":"holzera"}""");
                 Console.Out.Flush();
             }
             else if (type == "shutdown")

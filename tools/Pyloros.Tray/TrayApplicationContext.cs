@@ -23,13 +23,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Icon _approvalIcon;
     private readonly Icon _stoppedIcon;
     private ApprovalDialog? _approvalDialog;
-    private ulong _displayedRequestId;
-    private bool _disposed;
+    private ActiveApproval? _dialogApproval;
+    private volatile bool _disposed;
 
     public TrayApplicationContext(
         ProxyLaunchOptions launchOptions,
         string trayExecutablePath,
-        string? explicitConfigArg)
+        string? explicitConfigArg,
+        bool allowAutostart)
     {
         _launchOptions = launchOptions;
         _trayExecutablePath = trayExecutablePath;
@@ -51,7 +52,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _restartItem = new ToolStripMenuItem("Restart Proxy", null, async (_, _) => await RestartProxyAsync());
         _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart())
         {
-            Checked = _autostart.IsEnabled(),
+            Checked = allowAutostart && _autostart.IsEnabled(),
+            Enabled = allowAutostart,
+            ToolTipText = allowAutostart ? string.Empty : "Autostart requires the sibling pylorosctl.exe.",
         };
         var openConfigItem = new ToolStripMenuItem("Open Config Folder", null, (_, _) => OpenConfigFolder());
         var exitItem = new ToolStripMenuItem("Exit", null, async (_, _) => await ExitAsync());
@@ -80,6 +83,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
 
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        RefreshSessionState();
         StartProxy();
     }
 
@@ -89,6 +93,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             _disposed = true;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _supervisor.StateChanged -= OnSupervisorStateChanged;
             _approvalDialog?.ClearAndClose();
             _approvalDialog?.Dispose();
             _notifyIcon.Visible = false;
@@ -176,16 +181,33 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _supervisor.OnSessionLocked();
                 break;
             case SessionSwitchReason.SessionUnlock:
-                _supervisor.OnSessionUnlocked();
+            case SessionSwitchReason.ConsoleConnect:
+            case SessionSwitchReason.RemoteConnect:
+                RefreshSessionState();
                 break;
         }
     }
 
-    private void OnSupervisorStateChanged(StateTransition transition)
+    private void RefreshSessionState()
+    {
+        if (SessionAccess.IsActiveAndUnlocked())
+            _supervisor.OnSessionUnlocked();
+        else
+            _supervisor.OnSessionLocked();
+    }
+
+    private void OnSupervisorStateChanged(StateTransition _)
     {
         if (_disposed || !_uiMarshaler.IsHandleCreated)
             return;
-        _uiMarshaler.BeginInvoke(() => ApplyUiTransition(transition));
+        try
+        {
+            _uiMarshaler.BeginInvoke(() => ApplyUiTransition(_supervisor.GetState()));
+        }
+        catch (InvalidOperationException) when (_disposed)
+        {
+            // The UI can close between the handle check and dispatch.
+        }
     }
 
     private void ApplyUiTransition(StateTransition transition)
@@ -223,30 +245,35 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void SyncApprovalDialog(ActiveApproval? approval)
     {
-        if (approval is null)
-        {
-            _displayedRequestId = 0;
-            if (_approvalDialog is not null)
-            {
-                _approvalDialog.ClearAndClose();
-                _approvalDialog.Dispose();
-                _approvalDialog = null;
-            }
+        if (ReferenceEquals(_dialogApproval, approval))
             return;
-        }
-
-        if (_approvalDialog is not null && !_approvalDialog.IsDisposed && _displayedRequestId == approval.RequestId)
-        {
-            _approvalDialog.UpdateApproval(approval);
-            return;
-        }
 
         _approvalDialog?.ClearAndClose();
         _approvalDialog?.Dispose();
-        _displayedRequestId = approval.RequestId;
-        _approvalDialog = new ApprovalDialog(approval, () => _supervisor.RejectActiveRequest());
-        _approvalDialog.Show();
-        _approvalDialog.Activate();
+        _approvalDialog = null;
+        _dialogApproval = approval;
+        if (approval is null)
+            return;
+        if (!SessionAccess.IsActiveAndUnlocked())
+        {
+            _supervisor.OnSessionLocked();
+            return;
+        }
+
+        var dialog = new ApprovalDialog(approval, () => _supervisor.RejectRequest(approval));
+        _approvalDialog = dialog;
+        dialog.Shown += (_, _) =>
+        {
+            if (!ReferenceEquals(_approvalDialog, dialog) || !dialog.Visible)
+                return;
+            dialog.Refresh();
+            if (dialog.Visible && SessionAccess.IsActiveAndUnlocked())
+                _supervisor.AcknowledgeDisplayed(approval);
+            else
+                _supervisor.OnSessionLocked();
+        };
+        dialog.Show();
+        dialog.Activate();
     }
 
     private static string TruncateTooltip(string text) =>

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 
@@ -10,7 +11,7 @@ public sealed record ProxyLaunchOptions(
 
 public sealed class ProxySupervisor : IDisposable
 {
-    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly object _gate = new();
     private readonly TrayStateMachine _stateMachine;
@@ -18,6 +19,7 @@ public sealed class ProxySupervisor : IDisposable
     private CancellationTokenSource? _readerCts;
     private Task? _stdoutTask;
     private bool _disposed;
+    private bool _stopping;
 
     public ProxySupervisor(TrayStateMachine stateMachine)
     {
@@ -74,17 +76,17 @@ public sealed class ProxySupervisor : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_process is { HasExited: false })
-                throw new InvalidOperationException("Proxy process is already running.");
+            if (_stopping || _process is not null)
+                throw new InvalidOperationException("Proxy process is already running or stopping.");
 
-            starting = _stateMachine.MarkStarting();
             Process process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Could not start the Pyloros proxy process.");
+            starting = _stateMachine.MarkStarting();
             _process = process;
             _readerCts = new CancellationTokenSource();
             CancellationToken token = _readerCts.Token;
             _stdoutTask = Task.Run(() => ReadLoopAsync(process, token), token);
-            _ = DrainStderrAsync(process, token);
+            _ = DrainStderrAsync(process.StandardError.BaseStream, token);
         }
 
         StateChanged?.Invoke(starting);
@@ -94,7 +96,29 @@ public sealed class ProxySupervisor : IDisposable
 
     public void OnSessionUnlocked() => ApplyTransition(() => _stateMachine.OnSessionUnlocked());
 
-    public void RejectActiveRequest() => ApplyTransition(() => _stateMachine.RejectActiveRequest());
+    public StateTransition GetState()
+    {
+        lock (_gate)
+            return _stateMachine.GetState();
+    }
+
+    public void RejectRequest(ActiveApproval request) => ApplyTransition(() =>
+        ReferenceEquals(_stateMachine.ActiveApproval, request)
+            ? _stateMachine.RejectRequest(request.RequestId)
+            : _stateMachine.GetState());
+
+    public void AcknowledgeDisplayed(ActiveApproval request)
+    {
+        lock (_gate)
+        {
+            if (_process is { } process && ReferenceEquals(_stateMachine.ActiveApproval, request)
+                && _stateMachine.AcknowledgeDisplayed(request.RequestId) is { } command
+                && !TrySendCommand(process, command))
+            {
+                TerminateProxy(process);
+            }
+        }
+    }
 
     public async Task StopAsync(TimeSpan? gracefulTimeout = null)
     {
@@ -107,19 +131,20 @@ public sealed class ProxySupervisor : IDisposable
             process = _process;
             cts = _readerCts;
             stdoutTask = _stdoutTask;
+            if (process is null)
+                return;
+            _stopping = true;
             _process = null;
             _readerCts = null;
             _stdoutTask = null;
         }
-
-        if (process is null)
-            return;
 
         try
         {
             if (!process.HasExited)
             {
                 TrySendCommand(process, TrayCommand.Shutdown());
+                CloseCommandPipe(process);
                 using var timeoutCts = new CancellationTokenSource(gracefulTimeout ?? TimeSpan.FromSeconds(3));
                 try
                 {
@@ -127,8 +152,7 @@ public sealed class ProxySupervisor : IDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    if (!process.HasExited)
-                        process.Kill(entireProcessTree: true);
+                    TerminateProxy(process);
                     await process.WaitForExitAsync().ConfigureAwait(false);
                 }
             }
@@ -152,14 +176,14 @@ public sealed class ProxySupervisor : IDisposable
                 }
             }
             process.Dispose();
+            StateTransition stopped;
+            lock (_gate)
+            {
+                _stopping = false;
+                stopped = _stateMachine.MarkStopped();
+            }
+            StateChanged?.Invoke(stopped);
         }
-
-        StateTransition stopped;
-        lock (_gate)
-        {
-            stopped = _stateMachine.MarkStopped();
-        }
-        StateChanged?.Invoke(stopped);
     }
 
     public void Dispose()
@@ -176,101 +200,151 @@ public sealed class ProxySupervisor : IDisposable
     private void ApplyTransition(Func<StateTransition> update)
     {
         StateTransition transition;
-        Process? process;
         lock (_gate)
         {
             transition = update();
-            process = _process;
+            if (transition.OutgoingCommand is { } command && _process is { } process
+                && !TrySendCommand(process, command))
+            {
+                TerminateProxy(process);
+            }
         }
-        if (transition.OutgoingCommand is { } command && process is not null)
-            TrySendCommand(process, command);
         StateChanged?.Invoke(transition);
     }
 
     private async Task ReadLoopAsync(Process process, CancellationToken token)
     {
+        const string closedStream = "proxy event stream closed";
+        string error = closedStream;
         try
         {
-            while (!token.IsCancellationRequested)
+            var stream = process.StandardOutput.BaseStream;
+            byte[] buffer = new byte[1024];
+            byte[] line = new byte[TrayProtocol.MaxLineLength + 1]; // Optional CR before LF.
+            int length = 0;
+            int count;
+            while ((count = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
             {
-                string? line = await process.StandardOutput.ReadLineAsync(token).ConfigureAwait(false);
-                if (line is null)
-                    break;
-                if (!TrayProtocol.TryParseEvent(line, out ProxyEvent? proxyEvent) || proxyEvent is null)
-                    continue;
-
-                StateTransition transition;
-                lock (_gate)
+                for (int i = 0; i < count; i++)
                 {
-                    transition = _stateMachine.HandleEvent(proxyEvent);
+                    if (buffer[i] == (byte)'\n')
+                    {
+                        int payloadLength = length > 0 && line[length - 1] == (byte)'\r' ? length - 1 : length;
+                        if (payloadLength > TrayProtocol.MaxLineLength
+                            || !TrayProtocol.TryParseEvent(Utf8NoBom.GetString(line, 0, payloadLength), out var proxyEvent)
+                            || proxyEvent is null)
+                        {
+                            throw new InvalidDataException("Malformed proxy event.");
+                        }
+
+                        HandleProxyEvent(process, proxyEvent);
+                        length = 0;
+                    }
+                    else
+                    {
+                        if (length == line.Length)
+                            throw new InvalidDataException("Oversized proxy event.");
+                        line[length++] = buffer[i];
+                    }
                 }
-                if (transition.OutgoingCommand is { } command)
-                    TrySendCommand(process, command);
-                StateChanged?.Invoke(transition);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return;
         }
+        catch (Exception ex) when (ex is InvalidDataException or DecoderFallbackException)
+        {
+            error = "invalid proxy event stream";
+        }
         catch (IOException)
         {
-            // Process exited or closed stdout.
+            error = closedStream;
         }
 
-        if (!token.IsCancellationRequested)
+        StateTransition stopped;
+        lock (_gate)
         {
-            StateTransition? exitedTransition = null;
-            lock (_gate)
-            {
-                if (ReferenceEquals(_process, process))
-                {
-                    string reason = process.HasExited ? $"exit code {process.ExitCode}" : "stream closed";
-                    exitedTransition = _stateMachine.MarkStopped(reason);
-                }
-            }
-            if (exitedTransition is not null)
-                StateChanged?.Invoke(exitedTransition);
+            if (!ReferenceEquals(_process, process))
+                return;
+
+            TerminateProxy(process);
+            _readerCts!.Cancel();
+            _readerCts.Dispose();
+            _readerCts = null;
+            _stdoutTask = null;
+            _process = null;
+            process.Dispose();
+            stopped = _stateMachine.MarkStopped(error);
         }
+        StateChanged?.Invoke(stopped);
     }
 
-    private static async Task DrainStderrAsync(Process process, CancellationToken token)
+    private void HandleProxyEvent(Process process, ProxyEvent proxyEvent)
+    {
+        StateTransition transition;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_process, process))
+                return;
+            transition = _stateMachine.HandleEvent(proxyEvent);
+            if (transition.OutgoingCommand is { } command && !TrySendCommand(process, command))
+                throw new IOException("Proxy command stream closed.");
+        }
+        StateChanged?.Invoke(transition);
+    }
+
+    private static async Task DrainStderrAsync(Stream stderr, CancellationToken token)
     {
         try
         {
-            while (!token.IsCancellationRequested)
-            {
-                string? line = await process.StandardError.ReadLineAsync(token).ConfigureAwait(false);
-                if (line is null)
-                    break;
-            }
+            await stderr.CopyToAsync(Stream.Null, token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         {
-            // Normal shutdown.
-        }
-        catch (IOException)
-        {
-            // Stream closed.
+            // Normal cancellation or stream closure.
         }
     }
 
-    private static void TrySendCommand(Process process, TrayCommand command)
+    private static bool TrySendCommand(Process process, TrayCommand command)
     {
         try
         {
             if (process.HasExited)
-                return;
+                return false;
             process.StandardInput.WriteLine(TrayProtocol.FormatCommand(command));
             process.StandardInput.Flush();
+            return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
-            // Pipe already closed.
+            return false;
         }
-        catch (InvalidOperationException)
+    }
+
+    private static void CloseCommandPipe(Process process)
+    {
+        try
         {
-            // Process already exited.
+            process.StandardInput.Close();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            // The input pipe is already unusable.
+        }
+    }
+
+    private static void TerminateProxy(Process process)
+    {
+        CloseCommandPipe(process);
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // An exited process may disappear between HasExited and Kill.
         }
     }
 }
