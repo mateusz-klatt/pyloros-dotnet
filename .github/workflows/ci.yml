@@ -89,10 +89,6 @@ jobs:
           --results-directory "${{ env.RESULTS_DIR }}"
           --collect "XPlat Code Coverage"
 
-      - name: Check coverage against the measured baseline
-        if: matrix.rid == 'linux-x64'
-        run: python3 scripts/check_coverage.py "${{ env.RESULTS_DIR }}"
-
       - name: Publish and run the Windows Native AOT smoke test
         if: matrix.rid == 'win-x64'
         shell: pwsh
@@ -105,6 +101,7 @@ jobs:
         if: always()
         with:
           name: interop-${{ matrix.rid }}
+          overwrite: true
           path: |
             ${{ env.RESULTS_DIR }}/**/*.trx
             ${{ env.RESULTS_DIR }}/*/coverage.opencover.xml
@@ -112,9 +109,46 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  coverage:
+    name: Combined Linux and Windows coverage
+    needs: interop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+      - name: Test report validation
+        run: python3 -B -m unittest discover -s scripts -p 'test_merge_coverage.py'
+      # Only consume artifacts from this workflow run. A partial rerun may
+      # reuse a successful leg from an earlier attempt of this same revision.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: interop-linux-x64
+          path: ${{ runner.temp }}/reports/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: interop-win-x64
+          path: ${{ runner.temp }}/reports/windows
+      - name: Check the union of matching sequence and branch points
+        shell: bash
+        run: |
+          python3 scripts/merge_coverage.py \
+            "$RUNNER_TEMP"/reports/linux/*/coverage.opencover.xml \
+            "$RUNNER_TEMP"/reports/windows/*/coverage.opencover.xml \
+            "$RUNNER_TEMP/combined/merged/coverage.opencover.xml"
+          python3 scripts/check_coverage.py "$RUNNER_TEMP/combined"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: combined-coverage
+          path: ${{ runner.temp }}/combined/merged/coverage.opencover.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
   sonar:
     name: sonar
-    needs: interop
+    needs: [interop, coverage]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     env:
@@ -129,13 +163,14 @@ jobs:
                 (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
           HAS_TOKEN: ${{ secrets.SONAR_TOKEN != '' }}
           INTEROP_RESULT: ${{ needs.interop.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
         run: |
           if [[ "$TRUSTED" != true || "$HAS_TOKEN" != true ]]; then
             echo "::error::Sonar needs a trusted same-repository revision and SONAR_TOKEN. A maintainer can submit the reviewed revision from a repository branch."
             exit 1
           fi
-          if [[ "$INTEROP_RESULT" != success ]]; then
-            echo "::error::The interop test matrix must pass before Sonar analysis."
+          if [[ "$INTEROP_RESULT" != success || "$COVERAGE_RESULT" != success ]]; then
+            echo "::error::The interop test matrix and coverage check must pass before Sonar analysis."
             exit 1
           fi
 
@@ -155,6 +190,13 @@ jobs:
           cmake --build build/native --config Release
           echo "PYLOROS_TEST_NATIVE_DIR=$GITHUB_WORKSPACE/build/native" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: combined-coverage
+          path: ${{ env.RESULTS_DIR }}/merged
+      - name: Verify the report used for analysis
+        run: python3 scripts/check_coverage.py "${{ env.RESULTS_DIR }}"
+
       - name: Begin SonarCloud analysis
         shell: bash
         env:
@@ -169,19 +211,12 @@ jobs:
             /d:sonar.qualitygate.wait=true \
             /d:sonar.qualitygate.timeout=300 \
             "/d:sonar.token=$SONAR_TOKEN" \
-            "/d:sonar.cs.opencover.reportsPaths=$RESULTS_DIR/*/coverage.opencover.xml"
+            "/d:sonar.cs.opencover.reportsPaths=$RESULTS_DIR/merged/coverage.opencover.xml"
 
-      - name: Run xUnit interop tests and collect coverage
+      - name: Rebuild and run xUnit interop tests for analysis
         run: >-
           dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj
           --configuration Release
-          --logger trx
-          --settings tests/Pyloros.Interop.Tests/coverage.runsettings
-          --results-directory "${{ env.RESULTS_DIR }}"
-          --collect "XPlat Code Coverage"
-
-      - name: Check coverage against the measured baseline
-        run: python3 scripts/check_coverage.py "${{ env.RESULTS_DIR }}"
 
       - name: Submit SonarCloud analysis
         shell: bash

@@ -16,7 +16,6 @@ dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj \
   -c Release --filter 'Category=Mock' --logger trx --results-directory "$results_dir" \
   --settings tests/Pyloros.Interop.Tests/coverage.runsettings \
   --collect "XPlat Code Coverage"
-python3 scripts/check_coverage.py "$results_dir"
 ```
 
 On Windows, configure the fixture with `cmake -S native -B build/native -A x64`,
@@ -55,10 +54,21 @@ the contributed revision and submit it from a repository branch to run Sonar.
 Configure the SonarCloud project for CI-based analysis before enabling the
 workflow.
 
-The Linux x64 job also checks that coverage of the managed fixture consumer
-does not fall below the initial measured baseline of 93/95 lines and 8/10
-branches. The matrix job and the Sonar job each use their own results directory
-and enforce the same baseline on the reports they produce.
+OpenCover results from a single platform help diagnose gaps in platform-specific
+code. The coverage job combines Linux x64 and Windows x64 reports from
+the same workflow run. A point covered on either system counts once. The
+reports must describe the same managed module and the same sequence and
+branch points. The job checks the combined report against the baseline of
+93/95 sequence points and 8/10 branches. Sonar verifies and imports that
+same report. To reproduce the check from the repository root on Linux,
+download the two interop artifacts for the checked-out revision and run
+the following commands with a fresh results directory.
+
+```sh
+python3 scripts/merge_coverage.py linux/*/coverage.opencover.xml \
+  windows/*/coverage.opencover.xml combined/merged/coverage.opencover.xml
+python3 scripts/check_coverage.py combined
+```
 
 The `RealLibrary` test checks loading and ABI compatibility against a production
 build of libpyloros. Set `PYLOROS_REAL_NATIVE_LIBRARY` to the absolute path of
