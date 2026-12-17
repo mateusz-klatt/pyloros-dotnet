@@ -75,7 +75,7 @@ internal sealed class ClientHandle : SafeHandleZeroOrMinusOneIsInvalid
     protected override bool ReleaseHandle() => Native.ClientRelease((nuint)handle) == 0;
 }
 
-internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
+internal sealed partial class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
     internal const int EarlyResponse = -1;
     internal const int ContractError = -2;
@@ -100,7 +100,7 @@ internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         lock (gate)
         {
-            int status = Native.AttemptAckPrompt(this, promptId);
+            int status = AttemptAckPrompt(this, promptId);
             if (status == 0)
                 acknowledged = true;
             return status;
@@ -112,12 +112,14 @@ internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
         lock (gate)
         {
             result = new Result { StructSize = (uint)Unsafe.SizeOf<Result>() };
-            int status = Native.AttemptPoll(this, ref result);
+            int status = AttemptPoll(this, ref result);
             if (status != 0)
                 result = default;
+            else if (result.State < 0 || result.StructSize != (uint)Unsafe.SizeOf<Result>())
+                result = Refusal(result.StructSize, ContractError);
             else if (result.State == Verified)
             {
-                if (!acknowledged)
+                if (!acknowledged || (result.Flags & ~ResponseBeforeAck) != 0 || result.Reserved != 0)
                     result = Refusal(result.StructSize, ContractError);
                 else if (!allowResponseBeforeAck && (result.Flags & ResponseBeforeAck) != 0)
                     result = Refusal(result.StructSize, EarlyResponse);
@@ -129,13 +131,22 @@ internal sealed class AttemptHandle : SafeHandleZeroOrMinusOneIsInvalid
     private static Result Refusal(uint structSize, int state) =>
         new() { StructSize = structSize, State = state, KeyIndex = uint.MaxValue };
 
+    [LibraryImport(Native.Library, EntryPoint = "pyloros_attempt_poll")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int AttemptPoll(AttemptHandle attempt, ref Result result);
+
+    [LibraryImport(Native.Library, EntryPoint = "pyloros_attempt_ack_prompt")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int AttemptAckPrompt(AttemptHandle attempt, ulong promptId);
+
     protected override bool ReleaseHandle() => Native.AttemptRelease((nuint)handle) == 0;
 }
 
 internal static partial class Native
 {
     public const uint RequiredAbi = 0x0001_0000;
-    private const string Library = "pyloros";
+    internal const string Library = "pyloros";
+    private static int registered;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint AbiVersionExport();
@@ -159,6 +170,13 @@ internal static partial class Native
                 return pinned;
             }
         });
+        Volatile.Write(ref registered, 1);
+    }
+
+    internal static void RequireRegistered()
+    {
+        if (Volatile.Read(ref registered) == 0)
+            throw new InvalidOperationException("Load the trusted Pyloros library before opening a client.");
     }
 
     internal static nint LoadCompatibleLibrary(string path)
@@ -197,17 +215,9 @@ internal static partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial int AttemptStart(ClientHandle client, in Start input, out nuint attempt);
 
-    [LibraryImport(Library, EntryPoint = "pyloros_attempt_poll")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial int AttemptPoll(AttemptHandle attempt, ref Result result);
-
     [LibraryImport(Library, EntryPoint = "pyloros_attempt_get_prompt")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial int AttemptGetPrompt(AttemptHandle attempt, ref Prompt prompt);
-
-    [LibraryImport(Library, EntryPoint = "pyloros_attempt_ack_prompt")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial int AttemptAckPrompt(AttemptHandle attempt, ulong promptId);
 
     [LibraryImport(Library, EntryPoint = "pyloros_attempt_cancel")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

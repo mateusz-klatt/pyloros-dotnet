@@ -5,7 +5,7 @@ using Xunit;
 namespace Pyloros.Interop.Tests;
 
 [Trait("Category", "Mock")]
-public sealed unsafe class InteropTests
+public sealed unsafe partial class InteropTests
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate nint ReadNativeLayout(out int count);
