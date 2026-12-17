@@ -46,6 +46,22 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
   - `{"type":"reject","id":1}`
   - `{"type":"shutdown"}`
 
+## Windows package
+
+The **Windows tray package** GitHub Actions workflow runs the tray tests on
+Windows x64 and stages the tray application as a ZIP with a SHA-256 manifest.
+Use the x64 .NET 10 Desktop Runtime and extract the ZIP before starting the
+application. `REVISION.txt` records the source commit used to build the ZIP.
+
+Download and unpack the Pyloros command-line tool separately. The tray
+requires a build of `pylorosctl.exe` that supports
+`serve-proxy --approval-mode jsonl` and an existing proxy configuration.
+Check the proxy build before launching the tray.
+
+```powershell
+.\pylorosctl.exe serve-proxy --help
+```
+
 ## Usage
 
 ```powershell
