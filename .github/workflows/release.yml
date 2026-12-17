@@ -1,0 +1,228 @@
+name: Release NuGet
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA or release tag to build and pack
+        required: true
+        default: master
+        type: string
+      package_version:
+        description: SemVer NuGet package version (e.g. 1.1.0 or 1.1.0-rc.1)
+        required: true
+        default: 0.1.0-preview.1
+        type: string
+      dry_run:
+        description: Dry run only (build, test, pack, verify; never pushes to NuGet.org)
+        required: true
+        default: true
+        type: boolean
+      sign_package:
+        description: Sign .nupkg/.snupkg with NUGET_SIGN_CERT_PFX_B64 before push (ignored when dry_run=true)
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: release-nuget-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+
+jobs:
+  build-and-pack:
+    name: Build, test, pack, and verify NuGet bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+      package_version: ${{ steps.resolve.outputs.package_version }}
+    steps:
+      - name: Validate workflow inputs
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_REF" =~ ^[0-9A-Za-z._/-]{1,128}$ ]] || [[ "$REQUESTED_REF" == *".."* ]]; then
+            echo "::error::Invalid ref input format"
+            exit 1
+          fi
+          if [[ ! "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid SemVer package_version input"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve exact commit SHA
+        id: resolve
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "package_version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved ref $REQUESTED_REF -> $sha (package_version $PACKAGE_VERSION)"
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build native test fixture and run xUnit interop suite
+        run: |
+          set -euo pipefail
+          cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native --config Release
+          PYLOROS_TEST_NATIVE_DIR="$PWD/build/native" \
+            dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj --configuration Release
+
+      - name: Pack and verify Pyloros .nupkg and .snupkg
+        env:
+          PACKAGE_VERSION: ${{ steps.resolve.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          stage_dir="$RUNNER_TEMP/nuget-staged"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          dotnet pack src/Pyloros/Pyloros.csproj \
+            --configuration Release \
+            -p:IsPackable=true \
+            -p:PackageVersion="$PACKAGE_VERSION" \
+            --output "$stage_dir"
+          python3 -B scripts/verify_nuget_package.py \
+            --repo . \
+            --dir "$stage_dir" \
+            --version "$PACKAGE_VERSION" \
+            --write-checksums "$stage_dir/checksums.txt"
+          cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload staged NuGet package bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-staged-${{ steps.resolve.outputs.package_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/nuget-staged
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-nuget:
+    name: Verify and publish to NuGet.org
+    needs: build-and-pack
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: nuget-org
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fail closed on missing NuGet.org or signing secrets
+        env:
+          PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+          SIGN_PACKAGE: ${{ inputs.sign_package }}
+          HAS_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
+          HAS_PFX: ${{ secrets.NUGET_SIGN_CERT_PFX_B64 != '' }}
+          HAS_PFX_PASS: ${{ secrets.NUGET_SIGN_CERT_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$PACKAGE_VERSION" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish SNAPSHOT version ($PACKAGE_VERSION) to NuGet.org"
+            exit 1
+          fi
+          if [[ "$HAS_API_KEY" != true ]]; then
+            echo "::error::Missing required nuget-org environment secret NUGET_API_KEY"
+            exit 1
+          fi
+          if [[ "$SIGN_PACKAGE" == "true" ]] && [[ "$HAS_PFX" != true || "$HAS_PFX_PASS" != true ]]; then
+            echo "::error::sign_package=true requires NUGET_SIGN_CERT_PFX_B64 and NUGET_SIGN_CERT_PASSWORD in environment nuget-org"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build-and-pack.outputs.commit_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download staged NuGet package bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-staged-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/nuget-publish
+
+      - name: Verify checksums, optionally author-sign, and push to NuGet.org
+        env:
+          PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+          SIGN_PACKAGE: ${{ inputs.sign_package }}
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_SIGN_CERT_PFX_B64: ${{ secrets.NUGET_SIGN_CERT_PFX_B64 }}
+          NUGET_SIGN_CERT_PASSWORD: ${{ secrets.NUGET_SIGN_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          pkg_dir="$RUNNER_TEMP/nuget-publish"
+          (cd "$pkg_dir" && sha256sum --check --strict checksums.txt)
+          python3 -B scripts/verify_nuget_package.py \
+            --repo . \
+            --dir "$pkg_dir" \
+            --version "$PACKAGE_VERSION"
+
+          nupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.nupkg"
+          snupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.snupkg"
+
+          if [[ "$SIGN_PACKAGE" == "true" ]]; then
+            cert_file="$(mktemp "${RUNNER_TEMP}/pyloros-nuget-cert.XXXXXX.pfx")"
+            chmod 600 "$cert_file"
+            trap 'rm -f "$cert_file"' EXIT
+            printf '%s' "$NUGET_SIGN_CERT_PFX_B64" | base64 -d > "$cert_file"
+            for pkg in "$nupkg" "$snupkg"; do
+              dotnet nuget sign "$pkg" \
+                --certificate-path "$cert_file" \
+                --certificate-password "$NUGET_SIGN_CERT_PASSWORD" \
+                --timestamper http://timestamp.digicert.com \
+                --overwrite
+              dotnet nuget verify --all "$pkg"
+            done
+            rm -f "$cert_file"
+            python3 -B scripts/verify_nuget_package.py \
+              --repo . \
+              --dir "$pkg_dir" \
+              --version "$PACKAGE_VERSION" \
+              --write-checksums "$pkg_dir/checksums.txt"
+          fi
+
+          dotnet nuget push "$nupkg" \
+            --source https://api.nuget.org/v3/index.json \
+            --api-key "$NUGET_API_KEY" \
+            --skip-duplicate
+
+          cat "$pkg_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance for published NuGet packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.nupkg
+            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.snupkg
+
+      - name: Upload published NuGet checksums manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-release-checksums-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/nuget-publish/checksums.txt
+          if-no-files-found: error
+          retention-days: 30
