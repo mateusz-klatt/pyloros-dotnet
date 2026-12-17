@@ -4,6 +4,12 @@
 `pylorosctl.exe serve-proxy`. It is marked `<IsPackable>false</IsPackable>` and
 is **not** shipped inside the `Pyloros` NuGet client library package.
 
+![Pyloros Tray dialog for client github-java with code 4YZ6-MZW3, 54 seconds remaining and a Reject button](images/tray-approval.png)
+
+A live request from GitHub Actions on 17 December 2026, approved with a YubiKey
+(PIV) in [this reader check](https://github.com/mateusz-klatt/pyloros-java/actions/runs/50047697807).
+The comparison code is valid for one request only.
+
 ## Architecture & Security Properties
 
 - **User session (no Session 0 Windows Service):** Windows Smart Card access is
