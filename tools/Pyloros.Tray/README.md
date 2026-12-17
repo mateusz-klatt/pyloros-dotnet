@@ -10,6 +10,16 @@ A live request from GitHub Actions on 17 December 2026, approved with a YubiKey
 (PIV) in [this reader check](https://github.com/mateusz-klatt/pyloros-java/actions/runs/50047697807).
 The comparison code is valid for one request only.
 
+![Pyloros Tray dialog for client home-wsl with code 35GX-TEAZ, 15 seconds remaining and a Reject button](images/tray-approval-hand.png)
+
+A Linux PAM test on the same day, approved by hand with a Mastercard CDA implant
+after the account password. The terminal showed the same code:
+
+```text
+Pyloros: request code 35GX-TEAZ via reader reader.home.internal (15s). Tap your token only if the reader shows the same code.
+pamtester: successfully authenticated
+```
+
 ## Architecture & Security Properties
 
 - **User session (no Session 0 Windows Service):** Windows Smart Card access is
