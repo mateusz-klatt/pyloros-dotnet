@@ -1,0 +1,57 @@
+# Pyloros Windows System Tray (`Pyloros.Tray`)
+
+`Pyloros.Tray` is a per-user Windows `.NET 10` WinForms tray supervisor for
+`pylorosctl.exe serve-proxy`. It is marked `<IsPackable>false</IsPackable>` and
+is **not** shipped inside the `Pyloros` NuGet client library package.
+
+## Architecture & Security Properties
+
+- **User session (no Session 0 Windows Service):** Windows Smart Card access is
+  already handled by the built-in `SCardSvr` service. Running `pylorosctl.exe
+  serve-proxy` as a supervised child process inside the logged-in user's desktop
+  session binds approvals to physical user presence and avoids cross-session IPC.
+- **Session lock protection:** On `SessionLock`, `SessionLogoff`,
+  `ConsoleDisconnect`, or `RemoteDisconnect`, `Pyloros.Tray` automatically
+  rejects any active approval request and rejects incoming requests until
+  `SessionUnlock`.
+- **Per-user autostart (zero UAC):** The tray context menu offers a
+  **Start with Windows** toggle backed by
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PylorosTray` with an
+  explicitly quoted local path. Autostart registration is refused for binaries or
+  configuration files located in temporary directories, UNC paths, Win32 device
+  paths, or alternate data streams.
+- **No secrets in activity logs or tooltips:** Only sanitized status text and
+  client host names appear in history; comparison codes are shown only while an
+  approval dialog is active and cleared immediately when the request ends.
+
+## Machine-Readable Proxy IPC (`--approval-mode jsonl`)
+
+`Pyloros.Tray` launches:
+
+```text
+pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl
+```
+
+UTF-8 JSON Lines (one object per line, max 4096 bytes):
+
+- **Proxy → Tray (`stdout`):**
+  - `{"type":"ready","listen":"0.0.0.0:8443"}`
+  - `{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}`
+  - `{"type":"approved","id":1,"client":"holzera"}`
+  - `{"type":"rejected","id":1,"client":"holzera"}`
+  - `{"type":"expired","id":1,"client":"holzera"}`
+  - `{"type":"failed","id":1,"client":"holzera","reason":"reader_unavailable"}`
+  - `{"type":"busy","client":"other-host"}`
+- **Tray → Proxy (`stdin`):**
+  - `{"type":"reject","id":1}`
+  - `{"type":"shutdown"}`
+
+## Usage
+
+```powershell
+# Default paths: sibling pylorosctl.exe and %ProgramData%\Pyloros\proxy.conf
+.\Pyloros.Tray.exe
+
+# Explicit paths (e.g. pilot directory)
+.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
+```

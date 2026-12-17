@@ -1,0 +1,290 @@
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using Microsoft.Win32;
+using Pyloros.Tray.Core;
+
+namespace Pyloros.Tray;
+
+internal sealed class TrayApplicationContext : ApplicationContext
+{
+    private readonly Control _uiMarshaler = new();
+    private readonly NotifyIcon _notifyIcon;
+    private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _startItem;
+    private readonly ToolStripMenuItem _stopItem;
+    private readonly ToolStripMenuItem _restartItem;
+    private readonly ToolStripMenuItem _autostartItem;
+    private readonly ProxySupervisor _supervisor;
+    private readonly AutostartManager _autostart;
+    private readonly ProxyLaunchOptions _launchOptions;
+    private readonly string _trayExecutablePath;
+    private readonly string? _explicitConfigArg;
+    private readonly Icon _runningIcon;
+    private readonly Icon _approvalIcon;
+    private readonly Icon _stoppedIcon;
+    private ApprovalDialog? _approvalDialog;
+    private ulong _displayedRequestId;
+    private bool _disposed;
+
+    public TrayApplicationContext(
+        ProxyLaunchOptions launchOptions,
+        string trayExecutablePath,
+        string? explicitConfigArg)
+    {
+        _launchOptions = launchOptions;
+        _trayExecutablePath = trayExecutablePath;
+        _explicitConfigArg = explicitConfigArg;
+
+        _ = _uiMarshaler.Handle;
+
+        _runningIcon = CreateStatusIcon(Color.FromArgb(0x2E, 0x9E, 0x5B));
+        _approvalIcon = CreateStatusIcon(Color.FromArgb(0xE0, 0x91, 0x1A));
+        _stoppedIcon = CreateStatusIcon(Color.FromArgb(0xB8, 0x3A, 0x3A));
+
+        _autostart = new AutostartManager(new RegistryRunKeyStore());
+        _supervisor = new ProxySupervisor(new TrayStateMachine());
+        _supervisor.StateChanged += OnSupervisorStateChanged;
+
+        _statusItem = new ToolStripMenuItem("Status: Stopped") { Enabled = false };
+        _startItem = new ToolStripMenuItem("Start Proxy", null, (_, _) => StartProxy());
+        _stopItem = new ToolStripMenuItem("Stop Proxy", null, async (_, _) => await StopProxyAsync());
+        _restartItem = new ToolStripMenuItem("Restart Proxy", null, async (_, _) => await RestartProxyAsync());
+        _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart())
+        {
+            Checked = _autostart.IsEnabled(),
+        };
+        var openConfigItem = new ToolStripMenuItem("Open Config Folder", null, (_, _) => OpenConfigFolder());
+        var exitItem = new ToolStripMenuItem("Exit", null, async (_, _) => await ExitAsync());
+
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange(
+        [
+            _statusItem,
+            new ToolStripSeparator(),
+            _startItem,
+            _stopItem,
+            _restartItem,
+            new ToolStripSeparator(),
+            _autostartItem,
+            openConfigItem,
+            new ToolStripSeparator(),
+            exitItem,
+        ]);
+
+        _notifyIcon = new NotifyIcon
+        {
+            Icon = _stoppedIcon,
+            Text = "Pyloros Proxy (Stopped)",
+            ContextMenuStrip = menu,
+            Visible = true,
+        };
+
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        StartProxy();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!_disposed && disposing)
+        {
+            _disposed = true;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _approvalDialog?.ClearAndClose();
+            _approvalDialog?.Dispose();
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+            _runningIcon.Dispose();
+            _approvalIcon.Dispose();
+            _stoppedIcon.Dispose();
+            _supervisor.Dispose();
+            _uiMarshaler.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private void StartProxy()
+    {
+        try
+        {
+            if (!_supervisor.IsRunning)
+                _supervisor.Start(_launchOptions);
+        }
+        catch (Exception ex)
+        {
+            _statusItem.Text = $"Status: Error ({ex.GetType().Name})";
+            _notifyIcon.Icon = _stoppedIcon;
+            _notifyIcon.Text = "Pyloros Proxy (Error)";
+            _notifyIcon.ShowBalloonTip(4000, "Pyloros Proxy", ex.Message, ToolTipIcon.Error);
+            UpdateMenuEnabled(isRunning: false);
+        }
+    }
+
+    private async Task StopProxyAsync()
+    {
+        await _supervisor.StopAsync();
+    }
+
+    private async Task RestartProxyAsync()
+    {
+        await _supervisor.StopAsync();
+        StartProxy();
+    }
+
+    private async Task ExitAsync()
+    {
+        await _supervisor.StopAsync();
+        ExitThread();
+    }
+
+    private void ToggleAutostart()
+    {
+        try
+        {
+            bool enabled = _autostart.Toggle(_trayExecutablePath, _explicitConfigArg);
+            _autostartItem.Checked = enabled;
+        }
+        catch (Exception ex)
+        {
+            _notifyIcon.ShowBalloonTip(4000, "Pyloros Autostart", ex.Message, ToolTipIcon.Warning);
+        }
+    }
+
+    private void OpenConfigFolder()
+    {
+        string? dir = Path.GetDirectoryName(_launchOptions.ConfigPath);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            _notifyIcon.ShowBalloonTip(3000, "Pyloros Proxy", "Configuration directory does not exist yet.", ToolTipIcon.Warning);
+            return;
+        }
+        var startInfo = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+        {
+            UseShellExecute = false,
+        };
+        startInfo.ArgumentList.Add(dir);
+        _ = Process.Start(startInfo);
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        switch (e.Reason)
+        {
+            case SessionSwitchReason.SessionLock:
+            case SessionSwitchReason.SessionLogoff:
+            case SessionSwitchReason.ConsoleDisconnect:
+            case SessionSwitchReason.RemoteDisconnect:
+                _supervisor.OnSessionLocked();
+                break;
+            case SessionSwitchReason.SessionUnlock:
+                _supervisor.OnSessionUnlocked();
+                break;
+        }
+    }
+
+    private void OnSupervisorStateChanged(StateTransition transition)
+    {
+        if (_disposed || !_uiMarshaler.IsHandleCreated)
+            return;
+        _uiMarshaler.BeginInvoke(() => ApplyUiTransition(transition));
+    }
+
+    private void ApplyUiTransition(StateTransition transition)
+    {
+        if (_disposed)
+            return;
+
+        bool isRunning = transition.Status is ProxyStatus.Starting or ProxyStatus.Running;
+        UpdateMenuEnabled(isRunning);
+
+        string statusText = transition.Status switch
+        {
+            ProxyStatus.Running when transition.ActiveApproval is not null => "Approval Requested",
+            ProxyStatus.Running when transition.SessionLocked => "Locked (Auto-Reject)",
+            ProxyStatus.Running => $"Listening ({transition.ListenAddress})",
+            ProxyStatus.Starting => "Starting...",
+            ProxyStatus.Error => $"Error ({transition.LastError ?? "stopped"})",
+            _ => "Stopped",
+        };
+        _statusItem.Text = $"Status: {statusText}";
+        _notifyIcon.Text = TruncateTooltip($"Pyloros: {statusText}");
+        _notifyIcon.Icon = transition.ActiveApproval is not null
+            ? _approvalIcon
+            : transition.Status == ProxyStatus.Running ? _runningIcon : _stoppedIcon;
+
+        SyncApprovalDialog(transition.ActiveApproval);
+    }
+
+    private void UpdateMenuEnabled(bool isRunning)
+    {
+        _startItem.Enabled = !isRunning;
+        _stopItem.Enabled = isRunning;
+        _restartItem.Enabled = isRunning;
+    }
+
+    private void SyncApprovalDialog(ActiveApproval? approval)
+    {
+        if (approval is null)
+        {
+            _displayedRequestId = 0;
+            if (_approvalDialog is not null)
+            {
+                _approvalDialog.ClearAndClose();
+                _approvalDialog.Dispose();
+                _approvalDialog = null;
+            }
+            return;
+        }
+
+        if (_approvalDialog is not null && !_approvalDialog.IsDisposed && _displayedRequestId == approval.RequestId)
+        {
+            _approvalDialog.UpdateApproval(approval);
+            return;
+        }
+
+        _approvalDialog?.ClearAndClose();
+        _approvalDialog?.Dispose();
+        _displayedRequestId = approval.RequestId;
+        _approvalDialog = new ApprovalDialog(approval, () => _supervisor.RejectActiveRequest());
+        _approvalDialog.Show();
+        _approvalDialog.Activate();
+    }
+
+    private static string TruncateTooltip(string text) =>
+        text.Length <= 63 ? text : text[..63];
+
+    private static Icon CreateStatusIcon(Color fill)
+    {
+        using var bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            using var brush = new SolidBrush(fill);
+            using var pen = new Pen(Color.FromArgb(0x20, 0x20, 0x20), 1f);
+            g.FillEllipse(brush, 2, 2, 11, 11);
+            g.DrawEllipse(pen, 2, 2, 11, 11);
+        }
+
+        using var pngStream = new MemoryStream();
+        bmp.Save(pngStream, ImageFormat.Png);
+        byte[] pngBytes = pngStream.ToArray();
+
+        using var icoStream = new MemoryStream(22 + pngBytes.Length);
+        using (var writer = new BinaryWriter(icoStream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((short)0);
+            writer.Write((short)1);
+            writer.Write((short)1);
+            writer.Write((byte)16);
+            writer.Write((byte)16);
+            writer.Write((byte)0);
+            writer.Write((byte)0);
+            writer.Write((short)1);
+            writer.Write((short)32);
+            writer.Write(pngBytes.Length);
+            writer.Write(22);
+            writer.Write(pngBytes);
+        }
+        icoStream.Position = 0;
+        return new Icon(icoStream);
+    }
+}

@@ -1,0 +1,221 @@
+using System.Text.Json;
+using Pyloros.Tray.Core;
+using Xunit;
+
+namespace Pyloros.Tray.Tests;
+
+public sealed class TrayCoreTests
+{
+    [Fact]
+    public void ProtocolParsesValidEventsAndRejectsMalformedInput()
+    {
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"ready","listen":"0.0.0.0:8443"}""", out ProxyEvent? ready));
+        Assert.Equal(ProxyEventKind.Ready, ready!.Kind);
+        Assert.Equal("0.0.0.0:8443", ready.ListenAddress);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""",
+            out ProxyEvent? req));
+        Assert.Equal(ProxyEventKind.Requested, req!.Kind);
+        Assert.Equal(7UL, req.RequestId);
+        Assert.Equal("holzera", req.ClientHost);
+        Assert.Equal("ABCD-EFGH", req.ComparisonCode);
+        Assert.Equal(15000L, req.RemainingMs);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"approved","id":7,"client":"holzera"}""", out ProxyEvent? approved));
+        Assert.Equal(ProxyEventKind.Approved, approved!.Kind);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"failed","id":7,"client":"holzera","reason":"reader_unavailable"}""", out ProxyEvent? failed));
+        Assert.Equal("reader_unavailable", failed!.Reason);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"busy","client":"other-host"}""", out ProxyEvent? busy));
+        Assert.Equal(ProxyEventKind.Busy, busy!.Kind);
+
+        // Malformed / invalid inputs must be rejected safely.
+        string[] invalid =
+        [
+            "",
+            "not json",
+            "[]",
+            """{"type":"unknown"}""",
+            """{"type":"requested","id":0,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"BAD-CODE","remaining_ms":15000}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"IIII-OOOO","remaining_ms":15000}""",
+            """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0}""",
+            new string('a', TrayProtocol.MaxLineLength + 1),
+        ];
+        foreach (string bad in invalid)
+            Assert.False(TrayProtocol.TryParseEvent(bad, out _));
+
+        Assert.Equal("""{"type":"reject","id":42}""", TrayProtocol.FormatCommand(TrayCommand.Reject(42)));
+        Assert.Equal("""{"type":"shutdown"}""", TrayProtocol.FormatCommand(TrayCommand.Shutdown()));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayProtocol.FormatCommand(TrayCommand.Reject(0)));
+    }
+
+    [Fact]
+    public void StateMachineAutoRejectsOnSessionLockAndNeverLogsCodes()
+    {
+        DateTimeOffset now = new(2026, 12, 17, 11, 0, 0, TimeSpan.Zero);
+        var sm = new TrayStateMachine(() => now);
+
+        Assert.Equal(ProxyStatus.Starting, sm.MarkStarting().Status);
+        var ready = sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+        Assert.Equal(ProxyStatus.Running, ready.Status);
+        Assert.Equal("127.0.0.1:8443", ready.ListenAddress);
+
+        // Active request while unlocked -> displayed, no outgoing reject.
+        var req = sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 10, ClientHost: "holzera",
+            ComparisonCode: "2345-6789", RemainingMs: 15000));
+        Assert.Null(req.OutgoingCommand);
+        Assert.NotNull(req.ActiveApproval);
+        Assert.Equal("2345-6789", req.ActiveApproval!.ComparisonCode);
+
+        // Locking session must immediately reject active request and clear code.
+        var locked = sm.OnSessionLocked();
+        Assert.True(locked.SessionLocked);
+        Assert.Null(locked.ActiveApproval);
+        Assert.Equal(TrayCommand.Reject(10), locked.OutgoingCommand);
+
+        // Incoming request while locked must immediately auto-reject and never display.
+        var blocked = sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 11, ClientHost: "holzera",
+            ComparisonCode: "9876-5432", RemainingMs: 15000));
+        Assert.Null(blocked.ActiveApproval);
+        Assert.Equal(TrayCommand.Reject(11), blocked.OutgoingCommand);
+
+        // Unlocking resumes normal approval display and user Reject works.
+        Assert.False(sm.OnSessionUnlocked().SessionLocked);
+        var req2 = sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 12, ClientHost: "holzera",
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 12000));
+        Assert.NotNull(req2.ActiveApproval);
+        var userReject = sm.RejectActiveRequest();
+        Assert.Null(userReject.ActiveApproval);
+        Assert.Equal(TrayCommand.Reject(12), userReject.OutgoingCommand);
+
+        // Activity history must never contain comparison codes.
+        IReadOnlyList<ActivityEntry> history = sm.GetRecentActivity();
+        Assert.NotEmpty(history);
+        Assert.DoesNotContain(history, e => e.Summary.Contains("2345-6789", StringComparison.Ordinal));
+        Assert.DoesNotContain(history, e => e.Summary.Contains("9876-5432", StringComparison.Ordinal));
+        Assert.DoesNotContain(history, e => e.Summary.Contains("ABCD-EFGH", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AutostartValidatesPathsAndTogglesPerUserRunKey()
+    {
+        var store = new InMemoryRunKeyStore();
+        var manager = new AutostartManager(store, disallowedRoots: [@"C:\Users\alice\AppData\Local\Temp"]);
+
+        Assert.False(manager.IsEnabled());
+        string written = manager.Enable(
+            @"C:\Program Files\Pyloros\Pyloros.Tray.exe",
+            @"C:\ProgramData\Pyloros\proxy.conf");
+        Assert.Equal(
+            "\"C:\\Program Files\\Pyloros\\Pyloros.Tray.exe\" --config \"C:\\ProgramData\\Pyloros\\proxy.conf\"",
+            written);
+        Assert.True(manager.IsEnabled());
+        Assert.False(manager.Toggle(@"C:\Program Files\Pyloros\Pyloros.Tray.exe"));
+        Assert.False(manager.IsEnabled());
+        Assert.True(manager.Toggle(@"C:\Program Files\Pyloros\Pyloros.Tray.exe"));
+        Assert.Equal("\"C:\\Program Files\\Pyloros\\Pyloros.Tray.exe\"", store.ReadValue(AutostartManager.DefaultValueName));
+
+        // Refuse temp directories, UNC, device paths, ADS, traversal, quotes, and non-.exe binaries.
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            manager.Enable(@"C:\Users\alice\AppData\Local\Temp\Pyloros.Tray.exe"));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            manager.Enable(@"C:\Program Files\Pyloros\Pyloros.Tray.exe", @"C:\Users\alice\AppData\Local\Temp\proxy.conf"));
+        Assert.Throws<ArgumentException>(() => manager.Enable(@"\\server\share\Pyloros.Tray.exe"));
+        Assert.Throws<ArgumentException>(() => manager.Enable(@"\\?\C:\Program Files\Pyloros\Pyloros.Tray.exe"));
+        Assert.Throws<ArgumentException>(() => manager.Enable(@"C:\Program Files\Pyloros\Pyloros.Tray.exe:ads"));
+        Assert.Throws<ArgumentException>(() => manager.Enable(@"C:\Program Files\..\Pyloros.Tray.exe"));
+        Assert.Throws<ArgumentException>(() => manager.Enable(@"C:\Program Files\Pyloros\script.bat"));
+    }
+
+    [Fact]
+    public async Task SupervisorExchangesJsonlEventsAndCleanlyStopsChildProcess()
+    {
+        var sm = new TrayStateMachine();
+        using var supervisor = new ProxySupervisor(sm);
+
+        var readyTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var promptTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejectedTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        supervisor.StateChanged += transition =>
+        {
+            if (transition.Status == ProxyStatus.Running && transition.ActiveApproval is null && !readyTcs.Task.IsCompleted)
+                readyTcs.TrySetResult(transition);
+            if (transition.ActiveApproval is { RequestId: 99 })
+                promptTcs.TrySetResult(transition);
+            if (promptTcs.Task.IsCompleted && transition.ActiveApproval is null && transition.Status == ProxyStatus.Running)
+                rejectedTcs.TrySetResult(transition);
+        };
+
+        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        supervisor.Start(new ProxyLaunchOptions(
+            ExecutablePath: dotnet,
+            ConfigPath: "ignored-in-fake-proxy",
+            ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, "--fake-proxy"]));
+
+        StateTransition ready = await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("127.0.0.1:8443", ready.ListenAddress);
+
+        StateTransition prompt = await promptTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("holzera", prompt.ActiveApproval!.ClientHost);
+        Assert.Equal("ABCD-EFGH", prompt.ActiveApproval.ComparisonCode);
+
+        supervisor.RejectActiveRequest();
+        StateTransition rejected = await rejectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(rejected.ActiveApproval);
+
+        await supervisor.StopAsync(TimeSpan.FromSeconds(5));
+        Assert.False(supervisor.IsRunning);
+        Assert.Equal(ProxyStatus.Stopped, sm.Status);
+    }
+
+    private sealed class InMemoryRunKeyStore : IRunKeyStore
+    {
+        private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
+        public string? ReadValue(string valueName) => _values.TryGetValue(valueName, out string? v) ? v : null;
+        public void WriteValue(string valueName, string value) => _values[valueName] = value;
+        public void DeleteValue(string valueName) => _values.Remove(valueName);
+    }
+}
+
+internal static class FakeProxyEntry
+{
+    internal static int Main(string[] args)
+    {
+        if (args.Length != 1 || args[0] != "--fake-proxy")
+            return 2;
+
+        Console.Out.WriteLine("""{"type":"ready","listen":"127.0.0.1:8443"}""");
+        Console.Out.WriteLine("""{"type":"requested","id":99,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""");
+        Console.Out.Flush();
+
+        string? line;
+        while ((line = Console.In.ReadLine()) is not null)
+        {
+            using JsonDocument doc = JsonDocument.Parse(line);
+            string? type = doc.RootElement.GetProperty("type").GetString();
+            if (type == "reject")
+            {
+                ulong id = doc.RootElement.GetProperty("id").GetUInt64();
+                Console.Out.WriteLine($$"""{"type":"rejected","id":{{id}},"client":"holzera"}""");
+                Console.Out.Flush();
+            }
+            else if (type == "shutdown")
+            {
+                return 0;
+            }
+        }
+        return 0;
+    }
+}
