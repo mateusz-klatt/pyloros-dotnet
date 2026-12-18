@@ -1,0 +1,402 @@
+name: Release Windows tray
+
+# Build an installer in which every PE file has the Pyloros Authenticode
+# signature: the tray, pylorosctl.exe, the uninstaller and the installer itself.
+# - Build and packaging jobs have no signing credentials.
+# - The two signing jobs use the protected `release` environment. The owner
+#   approves each one: first the program files, then the finished installer.
+# - The last job leaves a draft release. The owner publishes it by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Tray version (for example 1.1.0); the release tag is tray-v<version>
+        required: true
+        type: string
+      core_version:
+        description: Published Pyloros release that provides pylorosctl.exe (for example 1.1.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: tray-release
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+  TRAY_VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    name: Check the release request
+    if: github.repository == 'mateusz-klatt/pyloros-dotnet' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # draft releases are visible only with write access
+    steps:
+      - name: Validate versions and require an unused tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_VERSION: ${{ inputs.core_version }}
+        run: |
+          set -euo pipefail
+          pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          for version in "$TRAY_VERSION" "$CORE_VERSION"; do
+            [[ "$version" =~ $pattern ]] || { echo "::error::Invalid version input"; exit 1; }
+          done
+          tag="tray-v$TRAY_VERSION"
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$tag" <<<"$refs"; then
+            echo "::error::Tag $tag already exists"; exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "$tag" <<<"$releases"; then
+            echo "::error::A release or draft for $tag already exists"; exit 1
+          fi
+
+  signer:
+    name: Build the pinned Certum signer
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Le-Syl21/ssign
+          ref: 720b737c49b85f634f3bbc84d87160d9fb0d9077 # v0.1.12, MIT
+          path: ssign
+          persist-credentials: false
+
+      - name: Build ssign without credentials
+        id: build
+        working-directory: ssign
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal
+          cargo +1.99.1 build --release --locked
+          echo "sha256=$(sha256sum target/release/ssign | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-signer
+          path: ssign/target/release/ssign
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Test and build the unsigned tray files
+    needs: check
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tray-sha256: ${{ steps.files.outputs.tray-sha256 }}
+      proxy-sha256: ${{ steps.proxy.outputs.sha256 }}
+      manifest: ${{ steps.files.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download and verify the signed pylorosctl.exe
+        id: proxy
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_VERSION: ${{ inputs.core_version }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/tray_signature.ps1
+          $download = Join-Path $env:RUNNER_TEMP 'core'
+          $stem = "pyloros_$($env:CORE_VERSION)_windows_amd64"
+          gh release download "v$($env:CORE_VERSION)" --repo mateusz-klatt/pyloros --pattern "$stem.zip" --dir $download
+          if ($LASTEXITCODE -ne 0) { throw 'The Pyloros release archive is not available.' }
+          $archive = Join-Path $download "$stem.zip"
+          gh attestation verify $archive --repo mateusz-klatt/pyloros `
+            --signer-workflow mateusz-klatt/pyloros/.github/workflows/release.yml --source-ref refs/heads/master
+          if ($LASTEXITCODE -ne 0) { throw 'The Pyloros release archive has no valid provenance.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $download
+          $proxy = Join-Path $env:RUNNER_TEMP 'proxy/pylorosctl.exe'
+          New-Item -ItemType Directory -Path (Split-Path $proxy) | Out-Null
+          Copy-Item -LiteralPath (Join-Path $download "$stem/pylorosctl.exe") -Destination $proxy
+          Assert-TraySignature $proxy '9C837C68415187A72D88612BDF14FCB0D6623D67'
+          $help = (& $proxy serve-proxy --help 2>&1) -join "`n"
+          if ($help -notmatch '--approval-mode') { throw 'This pylorosctl.exe does not support the tray.' }
+          "sha256=$((Get-FileHash -LiteralPath $proxy -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Run tray tests
+        run: dotnet test tools/Pyloros.Tray.Tests/Pyloros.Tray.Tests.csproj --configuration Release
+
+      - name: Build the tray and export the files to sign
+        id: files
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $package = Join-Path $env:RUNNER_TEMP 'tray-package'
+          ./scripts/stage_tray.ps1 -Revision $env:GITHUB_SHA -Version $env:TRAY_VERSION -OutputDirectory $package
+          $digest, $fileName = (Get-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Raw).Trim() -split '\s+', 2
+          $iscc = ./scripts/install_inno_setup.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'inno')
+          $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned'
+          ./scripts/build_tray_installer.ps1 -PrepareSigning -Version $env:TRAY_VERSION `
+            -TrayArchive (Join-Path $package $fileName) -TraySha256 $digest -TrayRevision $env:GITHUB_SHA `
+            -Iscc $iscc -OutputDirectory $unsigned
+          "tray-sha256=$digest" >> $env:GITHUB_OUTPUT
+          "manifest<<MANIFEST" >> $env:GITHUB_OUTPUT
+          Get-ChildItem -LiteralPath $unsigned -File | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          } >> $env:GITHUB_OUTPUT
+          "MANIFEST" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-unsigned-files
+          path: ${{ runner.temp }}/unsigned
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-package-input
+          path: |
+            ${{ runner.temp }}/tray-package
+            ${{ runner.temp }}/proxy
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-files:
+    name: Sign the tray and its uninstaller
+    needs: [signer, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.sign.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-signer
+          path: ${{ runner.temp }}/signer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-unsigned-files
+          path: ${{ runner.temp }}/files
+
+      - name: Verify the inputs and sign them in one Certum session
+        id: sign
+        env:
+          SIGNER_SHA256: ${{ needs.signer.outputs.sha256 }}
+          UNSIGNED_MANIFEST: ${{ needs.build.outputs.manifest }}
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          signed="$(python3 -I scripts/sign_windows.py --signer "$RUNNER_TEMP/signer/ssign" \
+            --signer-sha256 "$SIGNER_SHA256" --directory "$RUNNER_TEMP/files" --manifest "$UNSIGNED_MANIFEST")"
+          { echo 'manifest<<MANIFEST'; echo "$signed"; echo 'MANIFEST'; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-signed-files
+          path: ${{ runner.temp }}/files
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    name: Build the installer from signed files
+    needs: [build, sign-files]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.package.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-package-input
+          path: ${{ runner.temp }}/input
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-signed-files
+          path: ${{ runner.temp }}/signed
+
+      - name: Verify the signatures and compile the installer
+        id: package
+        shell: pwsh
+        env:
+          SIGNED_MANIFEST: ${{ needs.sign-files.outputs.manifest }}
+          TRAY_SHA256: ${{ needs.build.outputs.tray-sha256 }}
+          PROXY_SHA256: ${{ needs.build.outputs.proxy-sha256 }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/tray_signature.ps1
+          $signed = Join-Path $env:RUNNER_TEMP 'signed'
+          Assert-TrayManifest $signed $env:SIGNED_MANIFEST
+          $archive = (Get-Item (Join-Path $env:RUNNER_TEMP 'input/tray-package/*.zip')).FullName
+          $iscc = ./scripts/install_inno_setup.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'inno')
+          $output = Join-Path $env:RUNNER_TEMP 'output'
+          ./scripts/build_tray_installer.ps1 -Version $env:TRAY_VERSION -TrayArchive $archive `
+            -TraySha256 $env:TRAY_SHA256 -TrayRevision $env:GITHUB_SHA -SignedDirectory $signed `
+            -ProxyExe (Join-Path $env:RUNNER_TEMP 'input/proxy/pylorosctl.exe') -ProxySha256 $env:PROXY_SHA256 `
+            -Iscc $iscc -OutputDirectory $output
+          $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned-installer'
+          New-Item -ItemType Directory -Path $unsigned | Out-Null
+          $installer = Copy-Item (Join-Path $output '*-setup.exe') -Destination $unsigned -PassThru
+          $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "manifest=$digest  $($installer.Name)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-unsigned-installer
+          path: ${{ runner.temp }}/unsigned-installer
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-installer:
+    name: Sign the installer
+    needs: [signer, package]
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.sign.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-signer
+          path: ${{ runner.temp }}/signer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-unsigned-installer
+          path: ${{ runner.temp }}/files
+
+      - name: Verify the inputs and sign them in one Certum session
+        id: sign
+        env:
+          SIGNER_SHA256: ${{ needs.signer.outputs.sha256 }}
+          UNSIGNED_MANIFEST: ${{ needs.package.outputs.manifest }}
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          signed="$(python3 -I scripts/sign_windows.py --signer "$RUNNER_TEMP/signer/ssign" \
+            --signer-sha256 "$SIGNER_SHA256" --directory "$RUNNER_TEMP/files" --manifest "$UNSIGNED_MANIFEST")"
+          { echo 'manifest<<MANIFEST'; echo "$signed"; echo 'MANIFEST'; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-signed-installer
+          path: ${{ runner.temp }}/files
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    name: Install the signed package and check every file
+    needs: sign-installer
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-signed-installer
+          path: ${{ runner.temp }}/signed
+
+      - name: Verify, install and uninstall
+        shell: pwsh
+        env:
+          SIGNED_MANIFEST: ${{ needs.sign-installer.outputs.manifest }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/tray_signature.ps1
+          $signed = Join-Path $env:RUNNER_TEMP 'signed'
+          Assert-TrayManifest $signed $env:SIGNED_MANIFEST
+          ./scripts/test_tray_installer.ps1 -Installer (Get-Item (Join-Path $signed '*-setup.exe')).FullName
+
+  draft:
+    name: Attest the installer and create a draft release
+    needs: [sign-installer, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tray-signed-installer
+          path: ${{ runner.temp }}/release
+
+      - name: Verify the installer digest
+        env:
+          SIGNED_MANIFEST: ${{ needs.sign-installer.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          installer="Pyloros.Tray-$TRAY_VERSION-win-x64-setup.exe"
+          test "$(ls -A)" = "$installer"
+          printf '%s\n' "$SIGNED_MANIFEST" > "$installer.sha256"
+          sha256sum --check --strict "$installer.sha256"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/*-setup.exe
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_VERSION: ${{ inputs.core_version }}
+        run: |
+          set -euo pipefail
+          notes="Windows x64 installer for Pyloros Tray $TRAY_VERSION with pylorosctl $CORE_VERSION. Requires the x64 .NET 10 Desktop Runtime."
+          options=()
+          if [[ "$TRAY_VERSION" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "tray-v$TRAY_VERSION" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" \
+            --draft --target "$GITHUB_SHA" --title "Pyloros Tray $TRAY_VERSION" --notes "$notes" "${options[@]}"

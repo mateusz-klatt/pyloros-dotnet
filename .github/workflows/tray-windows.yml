@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/tray-windows.yml'
       - 'tools/Pyloros.Tray*/**'
-      - 'scripts/build_tray_installer.ps1'
+      - 'scripts/*.ps1'
       - 'LICENSE'
       - 'NOTICE'
   push:
@@ -13,7 +13,7 @@ on:
     paths:
       - '.github/workflows/tray-windows.yml'
       - 'tools/Pyloros.Tray*/**'
-      - 'scripts/build_tray_installer.ps1'
+      - 'scripts/*.ps1'
       - 'LICENSE'
       - 'NOTICE'
 
@@ -52,24 +52,8 @@ jobs:
         id: stage
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP 'tray-stage'
-          $package = Join-Path $env:RUNNER_TEMP 'tray-package'
+          ./scripts/stage_tray.ps1 -Revision $env:REVISION -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tray-package')
           $shortRevision = $env:REVISION.Substring(0, 12)
-          $archiveName = "Pyloros.Tray-win-x64-$shortRevision.zip"
-          $archive = Join-Path $package $archiveName
-
-          dotnet publish tools/Pyloros.Tray/Pyloros.Tray.csproj --configuration Release --runtime win-x64 --self-contained false --output $stage
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath (Join-Path $stage 'Pyloros.Tray.exe') -PathType Leaf)) {
-            throw 'The Windows tray executable is missing from the publish output.'
-          }
-
-          Copy-Item -LiteralPath 'LICENSE', 'NOTICE', 'tools/Pyloros.Tray/README.md' -Destination $stage
-          Set-Content -LiteralPath (Join-Path $stage 'REVISION.txt') -Value $env:REVISION -Encoding ascii
-          New-Item -ItemType Directory -Path $package | Out-Null
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive
-          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Value "$digest  $archiveName" -Encoding ascii
           "name=pyloros-tray-win-x64-$shortRevision" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -97,21 +81,7 @@ jobs:
       - name: Install the pinned Inno Setup compiler
         shell: pwsh
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $download = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
-          $installDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
-          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
-          $expected = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
-          Invoke-WebRequest -Uri $url -OutFile $download
-          if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) {
-            throw 'The downloaded Inno Setup installer has the wrong SHA-256.'
-          }
-
-          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$installDir`"")
-          $setup = Start-Process -FilePath $download -ArgumentList $arguments -PassThru -Wait
-          if ($setup.ExitCode -ne 0) { throw "Inno Setup installation failed: $($setup.ExitCode)" }
-          $compiler = Join-Path $installDir 'ISCC.exe'
-          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'ISCC.exe is missing.' }
+          $compiler = ./scripts/install_inno_setup.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'inno')
           "ISCC=$compiler" >> $env:GITHUB_ENV
 
       - name: Compile the tray-only preview installer
@@ -134,3 +104,9 @@ jobs:
           path: ${{ runner.temp }}/tray-installer-preview
           if-no-files-found: error
           retention-days: 7
+
+      - name: Rehearse the signed installer with a throwaway certificate
+        shell: pwsh
+        run: |
+          ./scripts/rehearse_tray_installer.ps1 -TrayPackage (Join-Path $env:RUNNER_TEMP 'tray-package') `
+            -Revision $env:REVISION -Iscc $env:ISCC -WorkDirectory (Join-Path $env:RUNNER_TEMP 'rehearsal')
