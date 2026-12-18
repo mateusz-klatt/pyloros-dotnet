@@ -80,7 +80,8 @@ Without them, the workflow stops before it signs anything.
 ## Release steps
 
 1. Publish the Pyloros release that provides `pylorosctl.exe`. The workflow
-   cannot use a draft.
+   cannot use a draft. It needs 1.1.1 or newer: earlier releases have no notice
+   for the C++ library in `pylorosctl.exe`, and the installer must include it.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
    The workflow checks the provenance and signature of `pylorosctl.exe`.
    Do not run it at the same time as a Pyloros release: both log in to the same
