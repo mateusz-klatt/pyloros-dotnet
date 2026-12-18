@@ -54,6 +54,17 @@ pack or push packages.
    - The workflow verifies SHA-256 digests and package contents again before
      pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching
      `.snupkg` symbol package) and records GitHub build provenance attestations.
+   - The last step downloads the package from NuGet.org and compares its contents
+     with the package we built. NuGet.org adds its own signature, so only
+     `.signature.p7s` may differ. The step waits up to one hour for the new
+     version. If it runs out of time, use **Re-run failed jobs** within one day,
+     while the signed assembly is still stored, and approve `nuget-org` again. The
+     push skips the existing version and the check runs again. Do not use
+     **Re-run all jobs**: it signs a new build, which the check then refuses.
+   - The step does not check signatures. With `sign_package=true`, also run
+     `dotnet nuget verify --all` on the downloaded package.
+   - If the step reports a different build, that version number was already used.
+     Do not announce the release. Find out where the published package came from.
 
 # Releasing the Windows tray
 
