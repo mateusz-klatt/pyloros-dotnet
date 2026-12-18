@@ -388,4 +388,15 @@ jobs:
           name: nuget-release-checksums-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/nuget-publish/checksums.txt
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
+
+      # --skip-duplicate hides a version that was already published from another build.
+      - name: Check the package on NuGet.org
+        env:
+          PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/check_published_package.py \
+            --package "$RUNNER_TEMP/nuget-publish/Pyloros.${PACKAGE_VERSION}.nupkg" \
+            --version "$PACKAGE_VERSION"
