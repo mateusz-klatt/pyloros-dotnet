@@ -66,6 +66,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Require a commit from master for a live release
+        if: ${{ !inputs.dry_run }}
+        run: git merge-base --is-ancestor HEAD origin/master
+
       - name: Resolve exact commit SHA
         id: resolve
         env:
@@ -90,10 +94,6 @@ jobs:
           PYLOROS_TEST_NATIVE_DIR="$PWD/build/native" \
             dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj --configuration Release
 
-      - name: Require a commit from master for a live release
-        if: ${{ !inputs.dry_run }}
-        run: git merge-base --is-ancestor HEAD origin/master
-
       - name: Pack and verify Pyloros .nupkg and .snupkg
         id: pack
         env:
@@ -115,6 +115,18 @@ jobs:
             --version "$PACKAGE_VERSION" \
             --write-checksums "$stage_dir/checksums.txt" \
             --extract-assembly "$RUNNER_TEMP/Pyloros.Managed.dll"
+          # Rehearse the replacement that a live release does with the signed assembly.
+          rehearsal="$RUNNER_TEMP/nuget-rehearsal"
+          rm -rf "$rehearsal"
+          mkdir "$rehearsal"
+          cp "$stage_dir"/*.nupkg "$stage_dir"/*.snupkg "$rehearsal/"
+          cp "$RUNNER_TEMP/Pyloros.Managed.dll" "$RUNNER_TEMP/replacement.dll"
+          printf 'rehearsal' >> "$RUNNER_TEMP/replacement.dll"
+          python3 -B scripts/verify_nuget_package.py \
+            --repo . \
+            --dir "$rehearsal" \
+            --version "$PACKAGE_VERSION" \
+            --signed-assembly "$RUNNER_TEMP/replacement.dll"
           echo "assembly_manifest=$(cd "$RUNNER_TEMP" && sha256sum Pyloros.Managed.dll)" >> "$GITHUB_OUTPUT"
           cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
 
@@ -124,6 +136,7 @@ jobs:
           name: nuget-staged-${{ steps.resolve.outputs.package_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/nuget-staged
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
       - name: Upload the assembly to sign
