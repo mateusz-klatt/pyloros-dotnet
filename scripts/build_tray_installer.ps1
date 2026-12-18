@@ -9,6 +9,11 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?\z')][string]$Version,
     [Parameter(Mandatory, ParameterSetName = 'Public')][string]$ProxyExe,
     [Parameter(Mandatory, ParameterSetName = 'Public')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ProxySha256,
+    [Parameter(Mandatory, ParameterSetName = 'Public')][string]$SignedDirectory,
+    # SHA-1 thumbprint of the Pyloros code-signing certificate.
+    [Parameter(ParameterSetName = 'Public')][ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint = '9C837C68415187A72D88612BDF14FCB0D6623D67',
+    # Write the unsigned files that need a signature before the Public run.
+    [Parameter(Mandatory, ParameterSetName = 'PrepareSigning')][switch]$PrepareSigning,
     [Parameter(Mandatory, ParameterSetName = 'Preview')][switch]$Preview
 )
 
@@ -22,6 +27,9 @@ function Assert-Sha256([string]$Path, [string]$Expected) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'tray_signature.ps1')
+
+$trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll')
 $source = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/installer/Pyloros.Tray.iss'
 $compiler = (Get-Item -LiteralPath $Iscc).FullName
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
@@ -59,22 +67,56 @@ try {
 
     $definitions = @("-dPackageVersion=$Version")
     $nameSuffix = ''
+    $uninstallerDirectory = Join-Path $work.FullName 'uninstaller'
     if ($Preview) {
         $definitions += '-dPreview'
         $nameSuffix = '-preview'
     }
     else {
+        $definitions += '-dSignUninstaller'
+        [void][IO.Directory]::CreateDirectory($uninstallerDirectory)
+    }
+
+    if ($PSCmdlet.ParameterSetName -eq 'Public') {
+        foreach ($name in $trayBinaries) {
+            Copy-Item -LiteralPath (Join-Path $SignedDirectory $name) -Destination $payload -Force
+            Assert-TraySignature (Join-Path $payload $name) $SignerThumbprint
+        }
         $proxy = Join-Path $payload 'pylorosctl.exe'
         Copy-Item -LiteralPath $ProxyExe -Destination $proxy
         Assert-Sha256 $proxy $ProxySha256
-        $signature = Get-AuthenticodeSignature -LiteralPath $proxy
-        if ($signature.Status -ne 'Valid') {
-            throw "pylorosctl.exe requires valid Authenticode: $($signature.Status)"
-        }
+        Assert-TraySignature $proxy $SignerThumbprint
+
+        $uninstaller = Get-TrayUninstaller $SignedDirectory
+        Copy-Item -LiteralPath $uninstaller -Destination $uninstallerDirectory
+        # Windows selects the signature format by extension and does not know .e32.
+        $uninstallerCheck = Join-Path $work.FullName 'uninstaller-check.exe'
+        Copy-Item -LiteralPath $uninstaller -Destination $uninstallerCheck
+        Assert-TraySignature $uninstallerCheck $SignerThumbprint
     }
 
     $script = Join-Path $work.FullName 'Pyloros.Tray.iss'
     Copy-Item -LiteralPath $source -Destination $script
+    if ($PrepareSigning) {
+        $compilerOutput = & $compiler @definitions $script 2>&1
+        # Inno Setup always stops here with exit code 2 and asks for the signature.
+        if ($LASTEXITCODE -ne 2) {
+            $compilerOutput | Write-Host
+            throw "Inno Setup did not stop for the uninstaller signature (exit code $LASTEXITCODE)."
+        }
+        try {
+            $uninstaller = Get-TrayUninstaller $uninstallerDirectory
+        }
+        catch {
+            $compilerOutput | Write-Host
+            throw
+        }
+        [void][IO.Directory]::CreateDirectory($destination)
+        foreach ($file in @($trayBinaries | ForEach-Object { Join-Path $payload $_ }) + $uninstaller) {
+            [IO.File]::Copy($file, (Join-Path $destination ([IO.Path]::GetFileName($file))))
+        }
+        return
+    }
     & $compiler @definitions $script
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup exited with code $LASTEXITCODE."

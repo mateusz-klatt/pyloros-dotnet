@@ -33,6 +33,12 @@ OutputBaseFilename=Pyloros.Tray-{#PackageVersion}-win-x64-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+#ifdef SignUninstaller
+; Without a SignTool, Inno Setup writes the uninstaller here to be signed
+; separately, stops, and uses the signed copy in the next run.
+SignedUninstaller=yes
+SignedUninstallerDir=uninstaller
+#endif
 
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: ignoreversion

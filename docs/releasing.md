@@ -43,3 +43,27 @@ pack or push packages.
    - The workflow verifies SHA-256 digests and package contents again before
      pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching
      `.snupkg` symbol package) and records GitHub build provenance attestations.
+
+# Releasing the Windows tray
+
+`.github/workflows/tray-release.yml` (`workflow_dispatch`, `master` only) builds
+the signed tray installer.
+
+## One-time owner setup
+
+Add the Certum credentials as secrets of the protected `release` environment:
+`CERTUM_EMAIL` and `CERTUM_OTP`, the same names as in the `pyloros` repository.
+Without them, the workflow stops before it signs anything.
+
+## Release steps
+
+1. Publish the Pyloros release that provides `pylorosctl.exe`. The workflow
+   cannot use a draft.
+2. Run **Release Windows tray** with the tray `version` and the `core_version`.
+   The workflow checks the provenance and signature of `pylorosctl.exe`.
+3. Approve the `release` environment twice: for the tray files with the
+   uninstaller, and then for the finished installer.
+4. The workflow installs the package on a clean runner, checks the signature of
+   every installed program file, and uninstalls it.
+5. Review the draft release `tray-v<version>` and publish it. GitHub creates the
+   tag when the draft is published.
