@@ -266,6 +266,26 @@ public sealed class AddClientTests : IDisposable
         AssertUnchanged(before);
     }
 
+    [Fact]
+    public async Task PylorosctlDoesNotGetTheUsersEnvironment()
+    {
+        string script = Path.Combine(_root, "ctl.cmd");
+        string seen = Path.Combine(_root, "environment.txt");
+        File.WriteAllText(script, $"@set > \"{seen}\"\r\n");
+        Environment.SetEnvironmentVariable("OPENSSL_CONF", "planted.cnf");
+        try
+        {
+            Assert.True(await new PylorosCtl(script).CheckConfigAsync("unused", CancellationToken.None));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OPENSSL_CONF", null);
+        }
+        string environment = File.ReadAllText(seen);
+        Assert.Contains("SystemRoot=", environment, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("OPENSSL_CONF", environment, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Runs only when PYLOROS_TEST_CTL names a real pylorosctl.exe, as in CI.</summary>
     [Fact]
     public async Task RealPylorosctlAcceptsTheNewClient()
