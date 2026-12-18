@@ -1,3 +1,22 @@
+# One release for the package and the tray
+
+The NuGet package and the Windows tray have the same version and share one GitHub
+release, `v<version>`. Each workflow adds its files to the same draft, and the
+first one creates it. To release a version:
+
+1. Run **Release Windows tray** on `master` and note the commit of the run.
+2. Run **Release NuGet** with that commit as `ref`.
+3. Publish the draft when it has all five files: the installer, its `.sha256`, the
+   `.nupkg`, the `.snupkg` and `checksums-nuget.txt`.
+
+Both workflows must use the same commit. The other order works only while `master`
+is still at the commit of the NuGet release, because the tray workflow always
+builds the head of `master`. Do not publish the draft between the two runs: the
+second workflow refuses a published version.
+
+An edit of the draft can remove its tag name. Before you publish it, check that the
+tag is `v<version>` and that the target is the released commit.
+
 # Releasing `Pyloros` to NuGet.org
 
 NuGet packaging is opt-in (`-p:IsPackable=true` on `src/Pyloros/Pyloros.csproj`)
@@ -42,14 +61,14 @@ pack or push packages.
      binaries), and inspect the uploaded dry-run artifact + `checksums.txt`.
 
 2. **Dispatch live NuGet.org push**
-   - Confirm `.NET CI` (4-RID interop + Native AOT + combined coverage + Sonar
+   - Confirm `.NET CI` (5-RID interop + Native AOT + combined coverage + Sonar
      `0/0`) is green on the exact release commit.
    - Dispatch **Release NuGet** with `ref=<exact release commit SHA or tag>`,
      `package_version=<SemVer>`, `dry_run=false`, and `sign_package=true|false`.
      The commit must be on `master`.
    - Approve the `release` environment to sign `Pyloros.Managed.dll`. Do not
-     approve it while a Pyloros or tray release is signing: they use the same
-     Certum account.
+     approve it while a Pyloros, pyloros-java or tray release is signing: they use
+     the same Certum account.
    - Approve the `nuget-org` GitHub Environment gate.
    - The workflow verifies SHA-256 digests and package contents again before
      pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching
@@ -66,6 +85,18 @@ pack or push packages.
    - If the step reports a different build, that version number was already used.
      Do not announce the release. Find out where the published package came from.
 
+3. **Publish the GitHub release**
+   - The last job adds the `.nupkg`, the `.snupkg` and `checksums-nuget.txt` to the
+     draft release `v<version>`. Publish the draft when it also has the tray
+     installer. GitHub creates the tag on the released commit at that moment.
+   - Check that the tag does not exist before you publish the draft, because GitHub
+     would use an existing one. Then check that it points to the released commit.
+   - Before signing, the workflow refuses a version that has a tag or a published
+     release, and a draft that is for another commit or already has packages.
+   - If only the last job fails, use **Re-run failed jobs**. It sends nothing to
+     NuGet.org and uploads only the missing files. If it reports a different file,
+     delete that file from the draft first.
+
 # Releasing the Windows tray
 
 `.github/workflows/tray-release.yml` (`workflow_dispatch`, `master` only) builds
@@ -80,15 +111,16 @@ Without them, the workflow stops before it signs anything.
 ## Release steps
 
 1. Publish the Pyloros release that provides `pylorosctl.exe`. The workflow
-   cannot use a draft. It needs 1.1.1 or newer: earlier releases have no notice
+   cannot use a draft. It needs 1.2.0 or newer: earlier releases have no notice
    for the C++ library in `pylorosctl.exe`, and the installer must include it.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
    The workflow checks the provenance and signature of `pylorosctl.exe`.
-   Do not run it at the same time as a Pyloros release: both log in to the same
-   Certum account.
+   Do not run it at the same time as a Pyloros, pyloros-java or NuGet release:
+   all of them log in to the same Certum account.
 3. Approve the `release` environment twice: for the tray files with the
    uninstaller, and then for the finished installer.
 4. The workflow installs the package on a clean runner, checks the signature of
    every installed program file, and uninstalls it.
-5. Review the draft release `tray-v<version>` and publish it. GitHub creates the
-   tag when the draft is published.
+5. The last job adds the installer and its `.sha256` to the draft release
+   `v<version>`. Publish the draft only after the NuGet release has added its
+   files; see [One release for the package and the tray](#one-release-for-the-package-and-the-tray).

@@ -1,6 +1,11 @@
-# Pyloros .NET preview
+# Pyloros .NET
 
-This preview exercises the .NET 10 interop code with a C fixture and xUnit. The
+Use version 1.2.0 with libpyloros 1.2.0. CI tests the binding with a C fixture on
+Linux and macOS (x64 and ARM64) and Windows x64, and with the real library on
+Linux x64. The NuGet package has no native library: download it from the
+[Pyloros release](https://github.com/mateusz-klatt/pyloros/releases).
+
+The test suite exercises the .NET 10 interop code with a C fixture and xUnit. The
 fixture implements the frozen `pyloros.h` from `90c0c4c`. Its SHA-256 is
 `3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`.
 
@@ -43,7 +48,7 @@ application displayed the prompt. The binding treats an earlier response as
 `EarlyResponse` by default. An explicit opt-in permits that response after a
 successful acknowledgement.
 
-The workflow retains TRX, OpenCover, and Cobertura files for the four
+The workflow retains TRX, OpenCover, and Cobertura files for the five
 target RIDs for three days. A separate `sonar` check rebuilds and tests the same
 commit on Linux x64 for `master` pushes and same-repository pull requests in
 `mateusz-klatt/pyloros-dotnet`. It submits OpenCover data, waits for the quality

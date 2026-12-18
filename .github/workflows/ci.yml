@@ -33,6 +33,8 @@ jobs:
             runner: ubuntu-24.04-arm
           - rid: osx-arm64
             runner: macos-15
+          - rid: osx-x64
+            runner: macos-15-intel
           - rid: win-x64
             runner: windows-2022
     env:
@@ -67,7 +69,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 978069e42fb198b811587495f8c35a1b18eb5963b4e9a483f7e4573c4f686251 # v1.1.0
+          ref: 612d1e8a1b460b96ca60e62596b7fcdfa5efbbfa16490d456a7b09df1867870c # v1.2.0
           path: build/core-source
           persist-credentials: false
 
@@ -147,7 +149,7 @@ jobs:
           python3 -B scripts/verify_nuget_package.py \
             --repo . \
             --dir "$out_dir" \
-            --version 0.1.0-preview.1
+            --version 1.2.0
 
   coverage:
     name: Combined Linux and Windows coverage

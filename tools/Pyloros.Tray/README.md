@@ -120,5 +120,5 @@ and omit the proxy and signing arguments to compile that variant locally.
 .\Pyloros.Tray.exe
 
 # Explicit paths (e.g. pilot directory)
-.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
+.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros Tray\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
 ```
