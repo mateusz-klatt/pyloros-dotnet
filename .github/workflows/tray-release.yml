@@ -89,6 +89,7 @@ jobs:
           name: tray-signer
           path: ssign/target/release/ssign
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   build:
@@ -134,7 +135,7 @@ jobs:
           $proxy = Join-Path $env:RUNNER_TEMP 'proxy/pylorosctl.exe'
           New-Item -ItemType Directory -Path (Split-Path $proxy) | Out-Null
           Copy-Item -LiteralPath (Join-Path $download "$stem/pylorosctl.exe") -Destination $proxy
-          Assert-TraySignature $proxy '9C837C68415187A72D88612BDF14FCB0D6623D67'
+          Assert-TraySignature $proxy $PylorosSignerThumbprint
           $help = (& $proxy serve-proxy --help 2>&1) -join "`n"
           if ($help -notmatch '--approval-mode') { throw 'This pylorosctl.exe does not support the tray.' }
           "sha256=$((Get-FileHash -LiteralPath $proxy -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -168,6 +169,7 @@ jobs:
           name: tray-unsigned-files
           path: ${{ runner.temp }}/unsigned
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,6 +179,7 @@ jobs:
             ${{ runner.temp }}/tray-package
             ${{ runner.temp }}/proxy
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   sign-files:
@@ -223,6 +226,7 @@ jobs:
           name: tray-signed-files
           path: ${{ runner.temp }}/files
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   package:
@@ -281,6 +285,7 @@ jobs:
           name: tray-unsigned-installer
           path: ${{ runner.temp }}/unsigned-installer
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   sign-installer:
@@ -327,6 +332,7 @@ jobs:
           name: tray-signed-installer
           path: ${{ runner.temp }}/files
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   verify:

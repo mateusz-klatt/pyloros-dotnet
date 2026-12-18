@@ -1,5 +1,9 @@
 # Shared Authenticode checks for the tray packaging scripts.
 
+# SHA-1 thumbprint of the Pyloros code-signing certificate. Update it here when
+# the certificate is renewed.
+$PylorosSignerThumbprint = '9C837C68415187A72D88612BDF14FCB0D6623D67'
+
 function Assert-TraySignature([string]$Path, [string]$Thumbprint) {
     $name = [IO.Path]::GetFileName($Path)
     $signature = Get-AuthenticodeSignature -LiteralPath $Path

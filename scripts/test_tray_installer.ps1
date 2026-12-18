@@ -4,12 +4,26 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint = '9C837C68415187A72D88612BDF14FCB0D6623D67'
+    # Only for the CI rehearsal. The default is the Pyloros certificate.
+    [ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tray_signature.ps1')
+if (-not $PSBoundParameters.ContainsKey('SignerThumbprint')) { $SignerThumbprint = $PylorosSignerThumbprint }
+
+$signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
+    Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+    Select-Object -First 1 -ExpandProperty FullName
+if (-not $signtool) { throw 'The Windows SDK signtool.exe was not found.' }
+
+function Assert-InstalledSignature([string]$Path) {
+    Assert-TraySignature $Path $SignerThumbprint
+    # /all checks every signature in the file, /tw warns about a missing timestamp.
+    $output = & $signtool verify /pa /all /tw $Path 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "signtool rejected $([IO.Path]::GetFileName($Path)): $output" }
+}
 
 function Test-PortableExecutable([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
@@ -22,7 +36,7 @@ $target = Join-Path $env:ProgramFiles 'Pyloros Tray'
 if (Test-Path -LiteralPath $target) {
     throw "Pyloros Tray is already installed in $target."
 }
-Assert-TraySignature $setup $SignerThumbprint
+Assert-InstalledSignature $setup
 
 $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $process = Start-Process -FilePath $setup -ArgumentList ($silent + '/SP-') -PassThru -Wait
@@ -33,7 +47,7 @@ $expected = @('Pyloros.Tray.Core.dll', 'Pyloros.Tray.dll', 'Pyloros.Tray.exe', '
 $difference = Compare-Object $expected @($binaries.Name)
 if ($difference) { throw "Unexpected installed PE files: $($binaries.Name -join ', ')" }
 foreach ($binary in $binaries) {
-    Assert-TraySignature $binary.FullName $SignerThumbprint
+    Assert-InstalledSignature $binary.FullName
     Write-Output "Signed: $($binary.Name)"
 }
 

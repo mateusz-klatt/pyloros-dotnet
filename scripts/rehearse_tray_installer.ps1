@@ -44,6 +44,16 @@ $build = Join-Path $PSScriptRoot 'build_tray_installer.ps1'
 $signed = Join-Path $WorkDirectory 'signed'
 & $build @common -PrepareSigning -OutputDirectory $signed
 
+# The release exports and compiles in different jobs, so the export must be repeatable.
+$repeated = Join-Path $WorkDirectory 'repeated'
+& $build @common -PrepareSigning -OutputDirectory $repeated
+$first, $second = foreach ($directory in $signed, $repeated) {
+    (Get-ChildItem -LiteralPath $directory -File | Sort-Object Name | ForEach-Object {
+        "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash) $($_.Name)"
+    }) -join "`n"
+}
+if ($first -cne $second) { throw 'Two exports of the files to sign differ.' }
+
 # Any signed program can stand in for pylorosctl.exe here.
 $proxy = Join-Path $WorkDirectory 'pylorosctl.exe'
 Copy-Item -LiteralPath (Join-Path $signed 'Pyloros.Tray.exe') -Destination $proxy
