@@ -57,8 +57,11 @@ pack or push packages.
    - The last step downloads the package from NuGet.org and compares its contents
      with the package we built. NuGet.org adds its own signature, so only
      `.signature.p7s` may differ. The step waits up to one hour for the new
-     version. If it runs out of time, rerun the failed job: the push skips the
-     existing version and the check runs again.
+     version. If it runs out of time, rerun the failed job within one day, while
+     the signed assembly is still stored: the push skips the existing version and
+     the check runs again.
+   - The step does not check signatures. With `sign_package=true`, also run
+     `dotnet nuget verify --all` on the downloaded package.
    - If the step reports a different build, that version number was already used.
      Do not announce the release. Find out where the published package came from.
 

@@ -26,6 +26,8 @@ def read_entries(package: bytes) -> dict[str, str]:
     """Return the SHA-256 of every entry except the package signature."""
     entries: dict[str, str] = {}
     with zipfile.ZipFile(io.BytesIO(package)) as zf:
+        if sum(info.file_size for info in zf.infolist()) > MAX_PACKAGE_BYTES:
+            raise ValueError("The unpacked package is too large")
         for info in zf.infolist():
             if info.filename == SIGNATURE_ENTRY:
                 continue

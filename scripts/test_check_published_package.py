@@ -57,6 +57,11 @@ class ComparePackagesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             check.read_entries(buffer.getvalue())
 
+    def test_limits_the_unpacked_size(self):
+        package = make_package({"a": b"0" * 600, "b": b"0" * 600})
+        with mock.patch.object(check, "MAX_PACKAGE_BYTES", 1000), self.assertRaisesRegex(ValueError, "too large"):
+            check.read_entries(package)
+
 
 class MainTest(unittest.TestCase):
     def run_main(self, answers: list, wait: str = "60") -> tuple[int, str, mock.Mock, mock.Mock]:
