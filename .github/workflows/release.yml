@@ -148,9 +148,33 @@ jobs:
           overwrite: true
           retention-days: 1
 
+  check-release:
+    name: Require an unused GitHub release tag
+    needs: build-and-pack
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # draft releases are visible only with write access
+    steps:
+      - name: Refuse a version that has a tag, a release or a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build-and-pack.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$TAG" <<<"$refs"; then
+            echo "::error::Tag $TAG already exists"; exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "$TAG" <<<"$releases"; then
+            echo "::error::A release or draft for $TAG already exists"; exit 1
+          fi
+
   signer:
     name: Build the pinned Certum signer
-    needs: build-and-pack
+    needs: [build-and-pack, check-release]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -269,6 +293,8 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     environment: nuget-org
+    outputs:
+      checksums-sha256: ${{ steps.bundle.outputs.checksums-sha256 }}
     permissions:
       contents: read
       id-token: write
@@ -382,11 +408,17 @@ jobs:
             ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.nupkg
             ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.snupkg
 
-      - name: Upload published NuGet checksums manifest
+      - name: Record the digest of the published bundle
+        id: bundle
+        run: |
+          set -euo pipefail
+          echo "checksums-sha256=$(sha256sum "$RUNNER_TEMP/nuget-publish/checksums.txt" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the published packages and their checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nuget-release-checksums-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/nuget-publish/checksums.txt
+          name: nuget-release-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/nuget-publish
           if-no-files-found: error
           overwrite: true
           retention-days: 30
@@ -400,3 +432,43 @@ jobs:
           python3 -I scripts/check_published_package.py \
             --package "$RUNNER_TEMP/nuget-publish/Pyloros.${PACKAGE_VERSION}.nupkg" \
             --version "$PACKAGE_VERSION"
+
+  draft-release:
+    name: Create the draft GitHub release
+    needs: [build-and-pack, publish-nuget]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-release-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/release
+
+      - name: Verify the published files
+        env:
+          CHECKSUMS_SHA256: ${{ needs.publish-nuget.outputs.checksums-sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          package="Pyloros.$PACKAGE_VERSION"
+          test "$(LC_ALL=C ls -A)" = "$package.nupkg"$'\n'"$package.snupkg"$'\n'checksums.txt
+          sha256sum --check --strict <<<"$CHECKSUMS_SHA256  checksums.txt"
+          test "$(awk '{print $2}' checksums.txt | LC_ALL=C sort)" = "$package.nupkg"$'\n'"$package.snupkg"
+          sha256sum --check --strict checksums.txt
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ needs.build-and-pack.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          notes="The [Pyloros $PACKAGE_VERSION](https://www.nuget.org/packages/Pyloros/$PACKAGE_VERSION) package for .NET 10. NuGet.org adds its own signature, so the file from there has the same contents but a different SHA-256."
+          options=()
+          if [[ "$PACKAGE_VERSION" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "v$PACKAGE_VERSION" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" \
+            --draft --target "$COMMIT_SHA" --title "Pyloros .NET $PACKAGE_VERSION" --notes "$notes" "${options[@]}"
