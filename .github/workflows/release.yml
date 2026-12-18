@@ -43,6 +43,7 @@ jobs:
     outputs:
       commit_sha: ${{ steps.resolve.outputs.commit_sha }}
       package_version: ${{ steps.resolve.outputs.package_version }}
+      assembly_manifest: ${{ steps.pack.outputs.assembly_manifest }}
     steps:
       - name: Validate workflow inputs
         env:
@@ -89,7 +90,12 @@ jobs:
           PYLOROS_TEST_NATIVE_DIR="$PWD/build/native" \
             dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj --configuration Release
 
+      - name: Require a commit from master for a live release
+        if: ${{ !inputs.dry_run }}
+        run: git merge-base --is-ancestor HEAD origin/master
+
       - name: Pack and verify Pyloros .nupkg and .snupkg
+        id: pack
         env:
           PACKAGE_VERSION: ${{ steps.resolve.outputs.package_version }}
         run: |
@@ -100,13 +106,16 @@ jobs:
           dotnet pack src/Pyloros/Pyloros.csproj \
             --configuration Release \
             -p:IsPackable=true \
+            -p:Version="$PACKAGE_VERSION" \
             -p:PackageVersion="$PACKAGE_VERSION" \
             --output "$stage_dir"
           python3 -B scripts/verify_nuget_package.py \
             --repo . \
             --dir "$stage_dir" \
             --version "$PACKAGE_VERSION" \
-            --write-checksums "$stage_dir/checksums.txt"
+            --write-checksums "$stage_dir/checksums.txt" \
+            --extract-assembly "$RUNNER_TEMP/Pyloros.Managed.dll"
+          echo "assembly_manifest=$(cd "$RUNNER_TEMP" && sha256sum Pyloros.Managed.dll)" >> "$GITHUB_OUTPUT"
           cat "$stage_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload staged NuGet package bundle
@@ -117,9 +126,133 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload the assembly to sign
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-unsigned-assembly
+          path: ${{ runner.temp }}/Pyloros.Managed.dll
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  signer:
+    name: Build the pinned Certum signer
+    needs: build-and-pack
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Le-Syl21/ssign
+          ref: 720b737c49b85f634f3bbc84d87160d9fb0d9077 # v0.1.12, MIT
+          path: ssign
+          persist-credentials: false
+
+      - name: Build ssign without credentials
+        id: build
+        working-directory: ssign
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal
+          cargo +1.99.1 build --release --locked
+          echo "sha256=$(sha256sum target/release/ssign | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-signer
+          path: ssign/target/release/ssign
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  sign-assembly:
+    name: Sign Pyloros.Managed.dll
+    needs: [build-and-pack, signer]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.sign.outputs.manifest }}
+    steps:
+      # The signing script comes from the workflow's own commit, not from the ref input.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-signer
+          path: ${{ runner.temp }}/signer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-unsigned-assembly
+          path: ${{ runner.temp }}/files
+
+      - name: Verify the assembly and sign it with Certum
+        id: sign
+        env:
+          SIGNER_SHA256: ${{ needs.signer.outputs.sha256 }}
+          UNSIGNED_MANIFEST: ${{ needs.build-and-pack.outputs.assembly_manifest }}
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          signed="$(python3 -I scripts/sign_windows.py --signer "$RUNNER_TEMP/signer/ssign" \
+            --signer-sha256 "$SIGNER_SHA256" --directory "$RUNNER_TEMP/files" --manifest "$UNSIGNED_MANIFEST")"
+          echo "manifest=$signed" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-signed-assembly
+          path: ${{ runner.temp }}/files
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  verify-assembly:
+    name: Verify the Authenticode signature
+    needs: sign-assembly
+    if: ${{ !inputs.dry_run }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-signed-assembly
+          path: ${{ runner.temp }}/signed
+
+      - name: Require the Pyloros certificate and a timestamp
+        shell: pwsh
+        env:
+          SIGNED_MANIFEST: ${{ needs.sign-assembly.outputs.manifest }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/tray_signature.ps1
+          $signed = Join-Path $env:RUNNER_TEMP 'signed'
+          Assert-TrayManifest $signed $env:SIGNED_MANIFEST
+          Assert-TraySignature (Join-Path $signed 'Pyloros.Managed.dll') $PylorosSignerThumbprint
+
   publish-nuget:
     name: Verify and publish to NuGet.org
-    needs: build-and-pack
+    needs: [build-and-pack, sign-assembly, verify-assembly]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     environment: nuget-org
@@ -165,8 +298,15 @@ jobs:
           name: nuget-staged-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/nuget-publish
 
-      - name: Verify checksums, optionally author-sign, and push to NuGet.org
+      - name: Download the signed assembly
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget-signed-assembly
+          path: ${{ runner.temp }}/signed
+
+      - name: Pack the signed assembly, optionally author-sign, and push to NuGet.org
         env:
+          SIGNED_MANIFEST: ${{ needs.sign-assembly.outputs.manifest }}
           PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
           SIGN_PACKAGE: ${{ inputs.sign_package }}
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
@@ -176,10 +316,13 @@ jobs:
           set -euo pipefail
           pkg_dir="$RUNNER_TEMP/nuget-publish"
           (cd "$pkg_dir" && sha256sum --check --strict checksums.txt)
+          (cd "$RUNNER_TEMP/signed" && sha256sum --check --strict <<<"$SIGNED_MANIFEST")
           python3 -B scripts/verify_nuget_package.py \
             --repo . \
             --dir "$pkg_dir" \
-            --version "$PACKAGE_VERSION"
+            --version "$PACKAGE_VERSION" \
+            --signed-assembly "$RUNNER_TEMP/signed/Pyloros.Managed.dll" \
+            --write-checksums "$pkg_dir/checksums.txt"
 
           nupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.nupkg"
           snupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.snupkg"
