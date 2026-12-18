@@ -47,6 +47,7 @@ public sealed class TrayCoreTests
             """{"type":"requested","id":1,"client":"holzera","code":"IIII-OOOO","remaining_ms":15000}""",
             """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000}""",
             """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0}""",
+            """{"type":"busy","client":"\ud800"}""",
             new string('a', TrayProtocol.MaxLineLength + 1),
         ];
         foreach (string bad in invalid)
@@ -191,8 +192,10 @@ public sealed class TrayCoreTests
         Assert.Equal(ProxyStatus.Stopped, sm.Status);
     }
 
-    [Fact]
-    public async Task SupervisorStopsChildOnOversizedEvent()
+    [Theory]
+    [InlineData("--invalid-proxy")]
+    [InlineData("--unpaired-surrogate-proxy")]
+    public async Task SupervisorStopsChildOnInvalidEvent(string mode)
     {
         using var supervisor = new ProxySupervisor(new TrayStateMachine());
         var stopped = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -205,7 +208,7 @@ public sealed class TrayCoreTests
         supervisor.Start(new ProxyLaunchOptions(
             ExecutablePath: dotnet,
             ConfigPath: "ignored-in-fake-proxy",
-            ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, "--invalid-proxy"]));
+            ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, mode]));
 
         StateTransition error = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("invalid proxy event stream", error.LastError);
@@ -229,6 +232,13 @@ internal static class FakeProxyEntry
         if (args is ["--invalid-proxy"])
         {
             Console.Out.Write(new string('a', TrayProtocol.MaxLineLength + 2));
+            Console.Out.Flush();
+            Console.In.ReadLine();
+            return 0;
+        }
+        if (args is ["--unpaired-surrogate-proxy"])
+        {
+            Console.Out.WriteLine("""{"type":"busy","client":"\ud800"}""");
             Console.Out.Flush();
             Console.In.ReadLine();
             return 0;
