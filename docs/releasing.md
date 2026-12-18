@@ -42,14 +42,14 @@ pack or push packages.
      binaries), and inspect the uploaded dry-run artifact + `checksums.txt`.
 
 2. **Dispatch live NuGet.org push**
-   - Confirm `.NET CI` (4-RID interop + Native AOT + combined coverage + Sonar
+   - Confirm `.NET CI` (5-RID interop + Native AOT + combined coverage + Sonar
      `0/0`) is green on the exact release commit.
    - Dispatch **Release NuGet** with `ref=<exact release commit SHA or tag>`,
      `package_version=<SemVer>`, `dry_run=false`, and `sign_package=true|false`.
      The commit must be on `master`.
    - Approve the `release` environment to sign `Pyloros.Managed.dll`. Do not
-     approve it while a Pyloros or tray release is signing: they use the same
-     Certum account.
+     approve it while a Pyloros, pyloros-java or tray release is signing: they use
+     the same Certum account.
    - Approve the `nuget-org` GitHub Environment gate.
    - The workflow verifies SHA-256 digests and package contents again before
      pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching
@@ -69,12 +69,12 @@ Without them, the workflow stops before it signs anything.
 ## Release steps
 
 1. Publish the Pyloros release that provides `pylorosctl.exe`. The workflow
-   cannot use a draft. It needs 1.1.1 or newer: earlier releases have no notice
+   cannot use a draft. It needs 1.2.0 or newer: earlier releases have no notice
    for the C++ library in `pylorosctl.exe`, and the installer must include it.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
    The workflow checks the provenance and signature of `pylorosctl.exe`.
-   Do not run it at the same time as a Pyloros release: both log in to the same
-   Certum account.
+   Do not run it at the same time as a Pyloros, pyloros-java or NuGet release:
+   all of them log in to the same Certum account.
 3. Approve the `release` environment twice: for the tray files with the
    uninstaller, and then for the finished installer.
 4. The workflow installs the package on a clean runner, checks the signature of

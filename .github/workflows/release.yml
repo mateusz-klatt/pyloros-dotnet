@@ -9,9 +9,9 @@ on:
         default: master
         type: string
       package_version:
-        description: SemVer NuGet package version (e.g. 1.1.0 or 1.1.0-rc.1)
+        description: SemVer NuGet package version (e.g. 1.2.0 or 1.2.0-rc.1)
         required: true
-        default: 0.1.0-preview.1
+        default: 1.2.0
         type: string
       dry_run:
         description: Dry run only (build, test, pack, verify; never pushes to NuGet.org)

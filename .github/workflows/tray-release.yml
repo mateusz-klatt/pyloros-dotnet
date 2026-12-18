@@ -11,11 +11,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Tray version (for example 1.1.0); the release tag is tray-v<version>
+        description: Tray version (for example 1.2.0); the release tag is tray-v<version>
         required: true
         type: string
       core_version:
-        description: Published Pyloros release that provides pylorosctl.exe (1.1.1 or newer)
+        description: Published Pyloros release that provides pylorosctl.exe (1.2.0 or newer)
         required: true
         type: string
 
@@ -139,7 +139,7 @@ jobs:
           # pylorosctl.exe contains third-party code, so its notices go into the installer.
           $notices = Copy-Item (Join-Path $download "$stem/THIRD_PARTY_NOTICES.md") -Destination (Split-Path $proxy) -PassThru
           if (-not (Select-String -LiteralPath $notices.FullName -SimpleMatch 'William E. Kempf' -Quiet)) {
-            throw 'This Pyloros release has no notice for its C++ library. Use 1.1.1 or newer.'
+            throw 'This Pyloros release has no notice for its C++ library. Use 1.2.0 or newer.'
           }
           $help = (& $proxy serve-proxy --help 2>&1) -join "`n"
           if ($help -notmatch '--approval-mode') { throw 'This pylorosctl.exe does not support the tray.' }
