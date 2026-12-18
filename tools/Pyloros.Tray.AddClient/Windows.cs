@@ -55,11 +55,14 @@ internal static partial class Windows
         try
         {
             Process.EnterDebugMode();
-            return OpenProcess(QueryLimitedInformation, inheritHandle: false, processId);
         }
         catch (Win32Exception)
         {
             return new SafeProcessHandle();
+        }
+        try
+        {
+            return OpenProcess(QueryLimitedInformation, inheritHandle: false, processId);
         }
         finally
         {
