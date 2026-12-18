@@ -6,7 +6,7 @@ prompt. It reports verification, refusal, cancellation, and timeout separately.
 ## Loopback with the real library
 
 Use .NET 10, Python 3 with TLS 1.3, OpenSSL, and libpyloros from the
-[v1.1.0 release](https://github.com/mateusz-klatt/pyloros/releases/tag/v1.1.0).
+[v1.2.0 release](https://github.com/mateusz-klatt/pyloros/releases/tag/v1.2.0).
 Put Python and OpenSSL on `PATH`. Check the downloaded archive against the
 signed `checksums.txt`, extract the library to a trusted install directory, and
 use the SHA-256 of the extracted file.
