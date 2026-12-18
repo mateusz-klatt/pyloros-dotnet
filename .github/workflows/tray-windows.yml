@@ -56,6 +56,25 @@ jobs:
           $shortRevision = $env:REVISION.Substring(0, 12)
           "name=pyloros-tray-win-x64-$shortRevision" >> $env:GITHUB_OUTPUT
 
+      - name: Add a client with the packaged helper and pylorosctl 1.0.1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA256: 316b9daed9c8e9de18eeaebdc932548263af218b1ebdfe4d4d289145f24879d2
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'pylorosctl'
+          gh release download v1.0.1 --repo mateusz-klatt/pyloros --pattern pyloros_1.0.1_windows_amd64.zip --dir $work
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download pylorosctl.' }
+          $archive = Join-Path $work 'pyloros_1.0.1_windows_amd64.zip'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:ARCHIVE_SHA256) {
+            throw 'The pylorosctl archive does not match the pinned SHA-256.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $work
+          $ctl = @(Get-ChildItem -LiteralPath $work -Recurse -Filter pylorosctl.exe)
+          if ($ctl.Count -ne 1) { throw 'Expected one pylorosctl.exe in the archive.' }
+          $tray = Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'tray-package') -Filter *.zip
+          ./scripts/test_add_client.ps1 -TrayArchive $tray.FullName -PylorosCtl $ctl[0].FullName
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.stage.outputs.name }}

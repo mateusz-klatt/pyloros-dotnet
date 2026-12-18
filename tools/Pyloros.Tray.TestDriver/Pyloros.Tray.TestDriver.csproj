@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Takes the place of Pyloros.Tray.exe in scripts/test_add_client.ps1, because the helper only
+       talks to a program with that name and place. Never shipped. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>Pyloros.Tray</AssemblyName>
+    <RootNamespace>Pyloros.Tray.TestDriver</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Pyloros.Tray.Core/Pyloros.Tray.Core.csproj" />
+  </ItemGroup>
+</Project>
