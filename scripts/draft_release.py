@@ -26,18 +26,27 @@ def gh_api(*arguments: str):
     return json.loads(result.stdout)
 
 
+def title(tag: str) -> str:
+    return f"Pyloros .NET {tag[1:]}"
+
+
 def find_draft(repository: str, tag: str, commit: str) -> dict | None:
     """Return the open draft of this version, or None. Refuse a version that is already used."""
     references = gh_api(f"repos/{repository}/git/matching-refs/tags/{tag}")
     if any(reference["ref"] == f"refs/tags/{tag}" for reference in references):
         raise ReleaseError(f"Tag {tag} already exists")
-    pages = gh_api("--paginate", "--slurp", f"repos/{repository}/releases?per_page=100")
-    releases = [release for page in pages for release in page if release["tag_name"] == tag]
+    releases = []
+    page = 1
+    while listed := gh_api(f"repos/{repository}/releases?per_page=100&page={page}"):
+        releases += [release for release in listed if release["tag_name"] == tag or release["name"] == title(tag)]
+        page += 1
     if not releases:
         return None
     if len(releases) > 1:
         raise ReleaseError(f"There is more than one release or draft for {tag}")
     release = releases[0]
+    if release["tag_name"] != tag:
+        raise ReleaseError(f"The draft {title(tag)} has the tag {release['tag_name']}, not {tag}")
     if not release["draft"]:
         raise ReleaseError(f"Release {tag} is already published")
     if release["target_commitish"] != commit:
@@ -62,7 +71,7 @@ def add(repository: str, tag: str, commit: str, note: str, files: list[Path]) ->
         draft = gh_api(
             "--method", "POST", f"repos/{repository}/releases",
             "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
-            "--raw-field", f"name=Pyloros .NET {tag[1:]}", "--raw-field", f"body={note}",
+            "--raw-field", f"name={title(tag)}", "--raw-field", f"body={note}",
             "--field", "draft=true", "--field", f"prerelease={'true' if '-' in tag else 'false'}",
         )
     url = f"repos/{repository}/releases/{draft['id']}"
@@ -80,7 +89,12 @@ def add(repository: str, tag: str, commit: str, note: str, files: list[Path]) ->
             )
     body = draft["body"] or ""
     if note not in body:
-        gh_api("--method", "PATCH", url, "--raw-field", f"body={body}\n\n{note}".strip())
+        # Without the tag name, GitHub removes it from the draft.
+        gh_api(
+            "--method", "PATCH", url, "--field", "draft=true",
+            "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
+            "--raw-field", f"body={body}\n\n{note}".strip(),
+        )
 
     # GitHub computes these digests from the files it received.
     result = gh_api(url)

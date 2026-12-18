@@ -14,6 +14,9 @@ is still at the commit of the NuGet release, because the tray workflow always
 builds the head of `master`. Do not publish the draft between the two runs: the
 second workflow refuses a published version.
 
+An edit of the draft can remove its tag name. Before you publish it, check that the
+tag is `v<version>` and that the target is the released commit.
+
 # Releasing `Pyloros` to NuGet.org
 
 NuGet packaging is opt-in (`-p:IsPackable=true` on `src/Pyloros/Pyloros.csproj`)

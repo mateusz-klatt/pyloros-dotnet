@@ -40,7 +40,7 @@ class FakeGitHub:
                 fields[key] = value if argument == "--raw-field" else json.loads(value)
             elif argument in ("--method", "--header", "--input"):
                 options[argument] = next(arguments)
-            elif argument not in ("--paginate", "--slurp"):
+            else:
                 path = argument
         answer = self.answer(options.get("--method", "GET"), path, fields, options.get("--input"))
         return mock.Mock(stdout=json.dumps(answer).encode())
@@ -50,8 +50,9 @@ class FakeGitHub:
         if path.startswith(base + "git/matching-refs/tags/"):
             prefix = "refs/tags/" + path.rsplit("/", 1)[1]
             return [{"ref": tag} for tag in self.tags if tag.startswith(prefix)]
-        if (method, path) == ("GET", base + "releases?per_page=100"):
-            return [copy.deepcopy(self.releases), []]
+        if method == "GET" and path.startswith(base + "releases?per_page=100&page="):
+            start = 100 * (int(path.rsplit("=", 1)[1]) - 1)
+            return self.releases[start : start + 100]
         if (method, path) == ("POST", base + "releases"):
             self.releases.append({"id": len(self.releases) + 1, "assets": [], **fields})
             return self.releases[-1]
@@ -66,7 +67,10 @@ class FakeGitHub:
             release["assets"].append({"name": name, "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
             return release["assets"][-1]
         assert method in ("GET", "PATCH") and path == f"{base}releases/{release['id']}"
-        release.update(fields)
+        if method == "PATCH":
+            # GitHub does this to a draft when the request has no tag name.
+            release["tag_name"] = f"untagged-{release['id']}"
+            release.update(fields)
         return release
 
 
@@ -122,8 +126,15 @@ class DraftReleaseTest(unittest.TestCase):
 
     def test_other_tags_and_releases_do_not_matter(self):
         self.github.tags = ["refs/tags/v1.2.0-rc.1"]
-        self.github.releases = [{"tag_name": "tray-v0.1.0", "draft": True}]
+        self.github.releases = [{"tag_name": "tray-v0.1.0", "name": "Pyloros Tray 0.1.0", "draft": True}]
         self.assertEqual(self.call("check", TRAY), 0)
+
+    def test_draft_after_a_full_page_of_releases_is_found(self):
+        self.github.releases = [{"tag_name": f"v0.{n}.0", "name": ""} for n in range(100)]
+        self.github.releases.append(
+            {"id": 101, "tag_name": "v1.2.0", "name": "", "draft": True, "target_commitish": "b" * 40}
+        )
+        self.refused("is for commit", "check", TRAY)
 
     def test_used_version_is_refused(self):
         for command in ("check", "add"):
@@ -131,14 +142,16 @@ class DraftReleaseTest(unittest.TestCase):
                 self.github.tags = ["refs/tags/v1.2.0"]
                 self.refused("Tag v1.2.0 already exists", command, TRAY)
                 self.github.tags = []
-                self.github.releases = [
-                    {"id": 1, "tag_name": "v1.2.0", "draft": False, "target_commitish": COMMIT, "assets": []}
-                ]
+                release = {"id": 1, "tag_name": "v1.2.0", "name": "", "draft": False, "target_commitish": COMMIT}
+                self.github.releases = [release]
                 self.refused("already published", command, TRAY)
                 self.github.releases[0]["draft"] = True
                 self.refused("is for commit", command, TRAY, commit="b" * 40)
                 self.github.releases.append(dict(self.github.releases[0], id=2))
                 self.refused("more than one", command, TRAY)
+                # An edit in the browser can remove the tag name from a draft.
+                self.github.releases = [dict(release, name="Pyloros .NET 1.2.0", tag_name="untagged-1")]
+                self.refused("has the tag untagged-1", command, TRAY)
                 self.github.releases = []
 
     def test_check_refuses_files_that_are_already_there(self):
