@@ -53,9 +53,13 @@ internal static class AddClientHelper
                 return await new ClientReceiver(PylorosPaths.Default, ctl)
                     .ReceiveAsync(pipe, name, parent, timeout.Token);
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                throw new AddClientException($"The client was not added ({ex.GetType().Name}).", ex);
+                throw new AddClientException("The administrator did not answer in time. The client was not added.", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new AddClientException("The administrator step stopped. The client was not added.", ex);
             }
         }
     }

@@ -68,8 +68,13 @@ $PSNativeCommandUseErrorActionPreference = $false
 if ($LASTEXITCODE -ne 10) { throw "Declining the question returned $LASTEXITCODE." }
 Assert-Unchanged 'Declining the question'
 
+# The user can set these variables. They must not move the paths that the helper uses.
+$saved = $env:ProgramData, $env:ProgramFiles, $env:OPENSSL_CONF
+$env:ProgramData = $env:ProgramFiles = $env:OPENSSL_CONF = "$source\planted"
 & "$install\Pyloros.Tray.exe" host-b $output yes
-if ($LASTEXITCODE -ne 0) { throw "Adding the client returned $LASTEXITCODE." }
+$status = $LASTEXITCODE
+$env:ProgramData, $env:ProgramFiles, $env:OPENSSL_CONF = $saved
+if ($status -ne 0) { throw "Adding the client returned $status." }
 $PSNativeCommandUseErrorActionPreference = $true
 
 $added = @(Get-Content -LiteralPath "$data\proxy.conf")

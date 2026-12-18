@@ -90,9 +90,7 @@ public sealed class ClientIssuer(
             string fingerprint = await ctl.IssueClientAsync(
                 paths.CaCertificate, paths.CaKey, name, certificate, key, token);
 
-            await File.WriteAllTextAsync(
-                paths.ConfigCandidate, ProxyConfigText.AddClient(config, fingerprint, name),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), token);
+            await WriteCandidateAsync(ProxyConfigText.AddClient(config, fingerprint, name), token);
             using (var files = new ClientFiles(
                 await File.ReadAllBytesAsync(paths.CaCertificate, token),
                 await File.ReadAllBytesAsync(certificate, token),
@@ -113,6 +111,19 @@ public sealed class ClientIssuer(
             TryCleanUp(() => File.Delete(paths.ConfigCandidate));
         }
         await AddClientChannel.SendDoneAsync(channel, token);
+    }
+
+    // A file left from before the folder was restricted would keep its own permissions, and another
+    // account could change it after the check. So it is always a new file.
+    private async Task WriteCandidateAsync(string config, CancellationToken token)
+    {
+        File.Delete(paths.ConfigCandidate);
+        await using (var stream = new FileStream(
+            paths.ConfigCandidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(config), token);
+        }
+        trust.RequireProtected(paths.ConfigCandidate);
     }
 
     private static void TryCleanUp(Action delete)

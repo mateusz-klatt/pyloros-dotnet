@@ -38,18 +38,33 @@ internal static partial class Windows
             return false;
         }
 
+        using SafeProcessHandle process = Open(processId);
+        return !process.IsInvalid
+            && string.Equals(GetImagePath(process), executable, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static SafeProcessHandle Open(uint processId)
+    {
+        SafeProcessHandle process = OpenProcess(QueryLimitedInformation, inheritHandle: false, processId);
+        if (!process.IsInvalid)
+            return process;
+
+        // Refused when the prompt was answered with another administrator's account. The privilege
+        // is on only for this call, so that pylorosctl does not inherit it.
+        process.Dispose();
         try
         {
-            // Needed when the prompt was answered with another administrator's account.
             Process.EnterDebugMode();
+            return OpenProcess(QueryLimitedInformation, inheritHandle: false, processId);
         }
         catch (Win32Exception)
         {
-            return false;
+            return new SafeProcessHandle();
         }
-        using SafeProcessHandle process = OpenProcess(QueryLimitedInformation, inheritHandle: false, processId);
-        return !process.IsInvalid
-            && string.Equals(GetImagePath(process), executable, StringComparison.OrdinalIgnoreCase);
+        finally
+        {
+            Process.LeaveDebugMode();
+        }
     }
 
     private static unsafe string? GetImagePath(SafeProcessHandle process)

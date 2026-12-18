@@ -21,6 +21,10 @@ try {
         throw 'The Windows tray executable is missing from the publish output.'
     }
 
+    # The test driver for the Add Client helper has the same file names, but it is a console program.
+    $runtime = Get-Content -Raw -LiteralPath (Join-Path $stage.FullName 'Pyloros.Tray.runtimeconfig.json')
+    if ($runtime -notmatch 'Microsoft\.WindowsDesktop\.App') { throw 'Pyloros.Tray.exe is not the tray application.' }
+
     dotnet publish (Join-Path $repository 'tools/Pyloros.Tray.AddClient/Pyloros.Tray.AddClient.csproj') `
         --configuration Release "-p:Version=$Version" --output $helper.FullName
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for the Add Client helper (exit code $LASTEXITCODE)." }

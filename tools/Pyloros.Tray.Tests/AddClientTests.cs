@@ -180,6 +180,19 @@ public sealed class AddClientTests : IDisposable
     }
 
     [Fact]
+    public async Task LeftoverCandidateIsReplacedByANewFile()
+    {
+        WriteProxyFiles();
+        File.WriteAllText(_paths.ConfigCandidate, "left over");
+        Allow(new FileInfo(_paths.ConfigCandidate), Users, FileSystemRights.Write);
+        using var ctl = new FakeCtl { OnCheck = _trust.RequireProtected };
+        await AddAsync(ctl, "host-b");
+        _trust.RequireProtected(_paths.Config);
+        Assert.DoesNotContain("left over", File.ReadAllText(_paths.Config), StringComparison.Ordinal);
+        AssertNoLeftovers();
+    }
+
+    [Fact]
     public async Task NothingChangesWhenTheOutputFolderExists()
     {
         string before = WriteProxyFiles();
@@ -442,6 +455,7 @@ public sealed class AddClientTests : IDisposable
         private FileStream? _open;
 
         public bool KeepWorkFolderOpen { get; init; }
+        public Action<string>? OnCheck { get; init; }
         public bool ConfigIsValid { get; init; } = true;
         public bool Issued { get; private set; }
 
@@ -456,8 +470,11 @@ public sealed class AddClientTests : IDisposable
             return Fingerprint;
         }
 
-        public Task<bool> CheckConfigAsync(string configPath, CancellationToken token) =>
-            Task.FromResult(ConfigIsValid && File.Exists(configPath));
+        public Task<bool> CheckConfigAsync(string configPath, CancellationToken token)
+        {
+            OnCheck?.Invoke(configPath);
+            return Task.FromResult(ConfigIsValid && File.Exists(configPath));
+        }
 
         public void Dispose() => _open?.Dispose();
     }
