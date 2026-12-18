@@ -70,6 +70,7 @@ class FakeGitHub:
         if method == "PATCH":
             # GitHub does this to a draft when the request has no tag name.
             release["tag_name"] = f"untagged-{release['id']}"
+            release["prerelease"] = False
             release.update(fields)
         return release
 
@@ -121,7 +122,8 @@ class DraftReleaseTest(unittest.TestCase):
                 self.assertIs(release["prerelease"], False)
 
     def test_version_with_a_hyphen_is_a_prerelease(self):
-        self.assertEqual(self.call("add", TRAY, version="1.2.0-rc.1"), 0)
+        for names in (TRAY, NUGET):
+            self.assertEqual(self.call("add", names, version="1.2.0-rc.1"), 0, self.errors.getvalue())
         self.assertIs(self.github.releases[0]["prerelease"], True)
 
     def test_other_tags_and_releases_do_not_matter(self):

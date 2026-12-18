@@ -66,13 +66,15 @@ def add(repository: str, tag: str, commit: str, note: str, files: list[Path]) ->
     if not digests or len(digests) != len(files):
         raise ReleaseError("Expected files with different names")
 
+    prerelease = "-" in tag
+    state = ("--field", "draft=true", "--field", f"prerelease={json.dumps(prerelease)}")
     draft = find_draft(repository, tag, commit)
     if draft is None:
         draft = gh_api(
             "--method", "POST", f"repos/{repository}/releases",
             "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
             "--raw-field", f"name={title(tag)}", "--raw-field", f"body={note}",
-            "--field", "draft=true", "--field", f"prerelease={'true' if '-' in tag else 'false'}",
+            *state,
         )
     url = f"repos/{repository}/releases/{draft['id']}"
 
@@ -91,7 +93,7 @@ def add(repository: str, tag: str, commit: str, note: str, files: list[Path]) ->
     if note not in body:
         # Without the tag name, GitHub removes it from the draft.
         gh_api(
-            "--method", "PATCH", url, "--field", "draft=true",
+            "--method", "PATCH", url, *state,
             "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
             "--raw-field", f"body={body}\n\n{note}".strip(),
         )
@@ -103,6 +105,7 @@ def add(repository: str, tag: str, commit: str, note: str, files: list[Path]) ->
     if (
         uploaded != expected
         or not result["draft"]
+        or result["prerelease"] != prerelease
         or result["tag_name"] != tag
         or result["target_commitish"] != commit
         or note not in result["body"]
