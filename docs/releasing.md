@@ -66,6 +66,17 @@ pack or push packages.
    - If the step reports a different build, that version number was already used.
      Do not announce the release. Find out where the published package came from.
 
+3. **Publish the GitHub release**
+   - The last job creates the draft release `v<version>` with the `.nupkg`, the
+     `.snupkg` and `checksums.txt`. Review the draft and publish it. GitHub
+     creates the tag on the released commit when the draft is published.
+   - Check that the tag does not exist before you publish the draft, because GitHub
+     would use an existing one. Then check that it points to the released commit.
+   - Before signing, the workflow refuses a version that already has a tag, a
+     release or a draft.
+   - If only the last job fails, use **Re-run failed jobs**. It sends nothing to
+     NuGet.org.
+
 # Releasing the Windows tray
 
 `.github/workflows/tray-release.yml` (`workflow_dispatch`, `master` only) builds
