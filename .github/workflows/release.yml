@@ -26,7 +26,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-nuget-${{ github.ref }}
+  group: release # shared with tray-release.yml: one Certum account, one draft
   cancel-in-progress: false
 
 env:
@@ -148,7 +148,7 @@ jobs:
           retention-days: 1
 
   check-release:
-    name: Require an unused GitHub release tag
+    name: Check the GitHub release of this version
     needs: build-and-pack
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
@@ -156,20 +156,20 @@ jobs:
     permissions:
       contents: write # draft releases are visible only with write access
     steps:
-      - name: Refuse a version that has a tag, a release or a draft
+      # The release script comes from the workflow's own commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Refuse a used version or a draft that does not match
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.build-and-pack.outputs.package_version }}
-        run: |
-          set -euo pipefail
-          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
-          if grep -Fxq "refs/tags/$TAG" <<<"$refs"; then
-            echo "::error::Tag $TAG already exists"; exit 1
-          fi
-          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
-          if grep -Fxq "$TAG" <<<"$releases"; then
-            echo "::error::A release or draft for $TAG already exists"; exit 1
-          fi
+          COMMIT_SHA: ${{ needs.build-and-pack.outputs.commit_sha }}
+          PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+        run: >-
+          python3 -I scripts/draft_release.py check --version "$PACKAGE_VERSION" --commit "$COMMIT_SHA"
+          "Pyloros.$PACKAGE_VERSION.nupkg" "Pyloros.$PACKAGE_VERSION.snupkg" checksums-nuget.txt
 
   signer:
     name: Build the pinned Certum signer
@@ -433,7 +433,7 @@ jobs:
             --version "$PACKAGE_VERSION"
 
   draft-release:
-    name: Create the draft GitHub release
+    name: Add the packages to the draft GitHub release
     needs: [build-and-pack, publish-nuget]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
@@ -443,6 +443,12 @@ jobs:
     env:
       PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
     steps:
+      # The release script comes from the workflow's own commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nuget-release-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
@@ -459,31 +465,14 @@ jobs:
           sha256sum --check --strict <<<"$CHECKSUMS_SHA256  checksums.txt"
           test "$(awk '{print $2}' checksums.txt | LC_ALL=C sort)" = "$package.nupkg"$'\n'"$package.snupkg"
           sha256sum --check --strict checksums.txt
+          mv checksums.txt checksums-nuget.txt # The release also has files of the tray.
 
-      - name: Create the draft release
+      - name: Add the packages to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_SHA: ${{ needs.build-and-pack.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          tag="v$PACKAGE_VERSION"
-          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
-          if grep -Fxq "$tag" <<<"$releases"; then
-            echo "::error::A release or draft for $tag already exists. Delete an incomplete draft and run this job again."; exit 1
-          fi
-          notes="The [Pyloros $PACKAGE_VERSION](https://www.nuget.org/packages/Pyloros/$PACKAGE_VERSION) package for .NET 10. NuGet.org adds its own signature, so the file from there has the same contents but a different SHA-256."
-          options=()
-          if [[ "$PACKAGE_VERSION" == *-* ]]; then options+=(--prerelease); fi
-          gh release create "$tag" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" \
-            --draft --target "$COMMIT_SHA" --title "Pyloros .NET $PACKAGE_VERSION" --notes "$notes" "${options[@]}"
-
-          # GitHub computes these digests from the files it received. A new draft may be listed late.
-          expected="$(cd "$RUNNER_TEMP/release" && sha256sum -- * | LC_ALL=C sort)"
-          for attempt in 1 2 3 4 5; do
-            uploaded="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-              --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" | LC_ALL=C sort)"
-            if [[ "$uploaded" == "$expected" ]]; then exit 0; fi
-            sleep "$((attempt * 2))"
-          done
-          echo "::error::The files in the draft $tag differ. Do not publish it."
-          exit 1
+          note="**The [Pyloros $PACKAGE_VERSION](https://www.nuget.org/packages/Pyloros/$PACKAGE_VERSION) package** is for .NET 10. NuGet.org adds its own signature, so the file from there has the same contents but a different SHA-256."
+          python3 -I scripts/draft_release.py add --version "$PACKAGE_VERSION" --commit "$COMMIT_SHA" \
+            --note "$note" "$RUNNER_TEMP"/release/*

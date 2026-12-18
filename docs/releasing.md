@@ -1,3 +1,19 @@
+# One release for the package and the tray
+
+The NuGet package and the Windows tray have the same version and share one GitHub
+release, `v<version>`. Each workflow adds its files to the same draft, and the
+first one creates it. To release a version:
+
+1. Run **Release Windows tray** on `master` and note the commit of the run.
+2. Run **Release NuGet** with that commit as `ref`.
+3. Publish the draft when it has all five files: the installer, its `.sha256`, the
+   `.nupkg`, the `.snupkg` and `checksums-nuget.txt`.
+
+Both workflows must use the same commit. The other order works only while `master`
+is still at the commit of the NuGet release, because the tray workflow always
+builds the head of `master`. Do not publish the draft between the two runs: the
+second workflow refuses a published version.
+
 # Releasing `Pyloros` to NuGet.org
 
 NuGet packaging is opt-in (`-p:IsPackable=true` on `src/Pyloros/Pyloros.csproj`)
@@ -67,15 +83,16 @@ pack or push packages.
      Do not announce the release. Find out where the published package came from.
 
 3. **Publish the GitHub release**
-   - The last job creates the draft release `v<version>` with the `.nupkg`, the
-     `.snupkg` and `checksums.txt`. Review the draft and publish it. GitHub
-     creates the tag on the released commit when the draft is published.
+   - The last job adds the `.nupkg`, the `.snupkg` and `checksums-nuget.txt` to the
+     draft release `v<version>`. Publish the draft when it also has the tray
+     installer. GitHub creates the tag on the released commit at that moment.
    - Check that the tag does not exist before you publish the draft, because GitHub
      would use an existing one. Then check that it points to the released commit.
-   - Before signing, the workflow refuses a version that already has a tag, a
-     release or a draft.
+   - Before signing, the workflow refuses a version that has a tag or a published
+     release, and a draft that is for another commit or already has packages.
    - If only the last job fails, use **Re-run failed jobs**. It sends nothing to
-     NuGet.org.
+     NuGet.org and uploads only the missing files. If it reports a different file,
+     delete that file from the draft first.
 
 # Releasing the Windows tray
 
@@ -101,5 +118,6 @@ Without them, the workflow stops before it signs anything.
    uninstaller, and then for the finished installer.
 4. The workflow installs the package on a clean runner, checks the signature of
    every installed program file, and uninstalls it.
-5. Review the draft release `tray-v<version>` and publish it. GitHub creates the
-   tag when the draft is published.
+5. The last job adds the installer and its `.sha256` to the draft release
+   `v<version>`. Publish the draft only after the NuGet release has added its
+   files; see [One release for the package and the tray](#one-release-for-the-package-and-the-tray).
