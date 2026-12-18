@@ -45,7 +45,7 @@ try {
     $requiredFiles = @(
         'Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe',
         'Pyloros.Tray.deps.json', 'Pyloros.Tray.runtimeconfig.json',
-        'LICENSE', 'NOTICE', 'README.md', 'REVISION.txt'
+        'LICENSE', 'NOTICE', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt', 'README.md', 'REVISION.txt'
     )
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {

@@ -28,7 +28,9 @@ try {
     dotnet publish (Join-Path $repository 'tools/Pyloros.Tray.AddClient/Pyloros.Tray.AddClient.csproj') `
         --configuration Release "-p:Version=$Version" --output $helper.FullName
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for the Add Client helper (exit code $LASTEXITCODE)." }
-    Copy-Item -LiteralPath (Join-Path $helper.FullName 'Pyloros.Tray.AddClient.exe') -Destination $stage.FullName
+    foreach ($name in 'Pyloros.Tray.AddClient.exe', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt') {
+        Copy-Item -LiteralPath (Join-Path $helper.FullName $name) -Destination $stage.FullName
+    }
 
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE'), (Join-Path $repository 'NOTICE'),
         (Join-Path $repository 'tools/Pyloros.Tray/README.md') -Destination $stage.FullName

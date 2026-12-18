@@ -16,4 +16,9 @@
   <ItemGroup>
     <ProjectReference Include="../Pyloros.Tray.Core/Pyloros.Tray.Core.csproj" />
   </ItemGroup>
+  <!-- The native program contains the .NET runtime. Its notices come from the compiler that was used. -->
+  <Target Name="CopyRuntimeNotices" AfterTargets="Publish" DependsOnTargets="SetupProperties">
+    <Copy SourceFiles="$(IlcHostPackagePath)/THIRD-PARTY-NOTICES.TXT" DestinationFiles="$(PublishDir)DOTNET-THIRD-PARTY-NOTICES.txt" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/DOTNET-LICENSE.txt" DestinationFolder="$(PublishDir)" />
+  </Target>
 </Project>
