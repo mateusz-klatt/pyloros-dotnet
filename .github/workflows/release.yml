@@ -388,6 +388,7 @@ jobs:
           name: nuget-release-checksums-${{ needs.build-and-pack.outputs.package_version }}-${{ github.run_id }}
           path: ${{ runner.temp }}/nuget-publish/checksums.txt
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
       # --skip-duplicate hides a version that was already published from another build.
