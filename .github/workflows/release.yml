@@ -274,21 +274,16 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Fail closed on missing NuGet.org or signing secrets
+      - name: Fail closed on a wrong version or missing signing secrets
         env:
           PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
           SIGN_PACKAGE: ${{ inputs.sign_package }}
-          HAS_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
           HAS_PFX: ${{ secrets.NUGET_SIGN_CERT_PFX_B64 != '' }}
           HAS_PFX_PASS: ${{ secrets.NUGET_SIGN_CERT_PASSWORD != '' }}
         run: |
           set -euo pipefail
           if [[ "$PACKAGE_VERSION" == *-SNAPSHOT ]]; then
             echo "::error::Refusing to publish SNAPSHOT version ($PACKAGE_VERSION) to NuGet.org"
-            exit 1
-          fi
-          if [[ "$HAS_API_KEY" != true ]]; then
-            echo "::error::Missing required nuget-org environment secret NUGET_API_KEY"
             exit 1
           fi
           if [[ "$SIGN_PACKAGE" == "true" ]] && [[ "$HAS_PFX" != true || "$HAS_PFX_PASS" != true ]]; then
@@ -317,12 +312,11 @@ jobs:
           name: nuget-signed-assembly
           path: ${{ runner.temp }}/signed
 
-      - name: Pack the signed assembly, optionally author-sign, and push to NuGet.org
+      - name: Pack the signed assembly and optionally author-sign
         env:
           SIGNED_MANIFEST: ${{ needs.sign-assembly.outputs.manifest }}
           PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
           SIGN_PACKAGE: ${{ inputs.sign_package }}
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
           NUGET_SIGN_CERT_PFX_B64: ${{ secrets.NUGET_SIGN_CERT_PFX_B64 }}
           NUGET_SIGN_CERT_PASSWORD: ${{ secrets.NUGET_SIGN_CERT_PASSWORD }}
         run: |
@@ -337,15 +331,12 @@ jobs:
             --signed-assembly "$RUNNER_TEMP/signed/Pyloros.Managed.dll" \
             --write-checksums "$pkg_dir/checksums.txt"
 
-          nupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.nupkg"
-          snupkg="$pkg_dir/Pyloros.${PACKAGE_VERSION}.snupkg"
-
           if [[ "$SIGN_PACKAGE" == "true" ]]; then
             cert_file="$(mktemp "${RUNNER_TEMP}/pyloros-nuget-cert.XXXXXX.pfx")"
             chmod 600 "$cert_file"
             trap 'rm -f "$cert_file"' EXIT
             printf '%s' "$NUGET_SIGN_CERT_PFX_B64" | base64 -d > "$cert_file"
-            for pkg in "$nupkg" "$snupkg"; do
+            for pkg in "$pkg_dir/Pyloros.${PACKAGE_VERSION}.nupkg" "$pkg_dir/Pyloros.${PACKAGE_VERSION}.snupkg"; do
               dotnet nuget sign "$pkg" \
                 --certificate-path "$cert_file" \
                 --certificate-password "$NUGET_SIGN_CERT_PASSWORD" \
@@ -361,7 +352,23 @@ jobs:
               --write-checksums "$pkg_dir/checksums.txt"
           fi
 
-          dotnet nuget push "$nupkg" \
+      # Trusted Publishing: nuget.org gives this job a key that is valid for one hour.
+      # Keep this directly before the push. The action runs with this job's identity, so read
+      # its full diff before changing the pinned commit.
+      - name: Get a short-lived NuGet.org key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: mateusz-klatt
+
+      - name: Push to NuGet.org
+        env:
+          PACKAGE_VERSION: ${{ needs.build-and-pack.outputs.package_version }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          pkg_dir="$RUNNER_TEMP/nuget-publish"
+          dotnet nuget push "$pkg_dir/Pyloros.${PACKAGE_VERSION}.nupkg" \
             --source https://api.nuget.org/v3/index.json \
             --api-key "$NUGET_API_KEY" \
             --skip-duplicate

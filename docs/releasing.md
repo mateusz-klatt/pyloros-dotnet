@@ -10,15 +10,19 @@ pack or push packages.
 1. **Reserve the `Pyloros` package ID prefix on NuGet.org**
    - Sign in to [NuGet.org](https://www.nuget.org) and reserve the `Pyloros`
      package ID prefix for your account/organization.
-   - Create a dedicated API key scoped strictly to `Pyloros` with **Push new
-     packages and package versions** permission and a finite expiration.
+   - Add a [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
+     policy for the package owner `mateusz-klatt`. No API key is stored anywhere:
+     - Repository owner `mateusz-klatt`, repository `pyloros-dotnet`
+     - Workflow file `release.yml`, environment `nuget-org`
+     - Scope **Push new packages and package versions** only, package pattern `Pyloros`
+     - After the first release, change the scope to **Push only new package versions**.
 
 2. **Configure the protected GitHub Environment `nuget-org`**
    - In GitHub repository settings -> **Environments**, create `nuget-org`.
    - Require manual reviewer approval (repository owner) and restrict deployment
      refs to protected release branches/tags (`master` / `v*`).
-   - Add the required **Environment secret**:
-     - `NUGET_API_KEY` — scoped NuGet.org push API key
+   - No API key secret is needed. The job exchanges its GitHub identity for a
+     NuGet.org key that is valid for one hour.
    - `Pyloros.Managed.dll` is always signed with Authenticode before the push.
      That uses the Certum secrets of the `release` environment; see
      [Releasing the Windows tray](#releasing-the-windows-tray).
