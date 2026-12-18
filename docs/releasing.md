@@ -70,6 +70,8 @@ pack or push packages.
    - The last job creates the draft release `v<version>` with the `.nupkg`, the
      `.snupkg` and `checksums.txt`. Review the draft and publish it. GitHub
      creates the tag on the released commit when the draft is published.
+   - Check that the tag does not exist before you publish the draft, because GitHub
+     would use an existing one. Then check that it points to the released commit.
    - Before signing, the workflow refuses a version that already has a tag, a
      release or a draft.
    - If only the last job fails, use **Re-run failed jobs**. It sends nothing to

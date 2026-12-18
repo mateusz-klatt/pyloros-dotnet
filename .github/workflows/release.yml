@@ -401,13 +401,6 @@ jobs:
 
           cat "$pkg_dir/checksums.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Attest build provenance for published NuGet packages
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.nupkg
-            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.snupkg
-
       - name: Record the digest of the published bundle
         id: bundle
         run: |
@@ -422,6 +415,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+      - name: Attest build provenance for published NuGet packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.nupkg
+            ${{ runner.temp }}/nuget-publish/Pyloros.${{ needs.build-and-pack.outputs.package_version }}.snupkg
 
       # --skip-duplicate hides a version that was already published from another build.
       - name: Check the package on NuGet.org
@@ -467,8 +467,24 @@ jobs:
           COMMIT_SHA: ${{ needs.build-and-pack.outputs.commit_sha }}
         run: |
           set -euo pipefail
+          tag="v$PACKAGE_VERSION"
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "$tag" <<<"$releases"; then
+            echo "::error::A release or draft for $tag already exists. Delete an incomplete draft and run this job again."; exit 1
+          fi
           notes="The [Pyloros $PACKAGE_VERSION](https://www.nuget.org/packages/Pyloros/$PACKAGE_VERSION) package for .NET 10. NuGet.org adds its own signature, so the file from there has the same contents but a different SHA-256."
           options=()
           if [[ "$PACKAGE_VERSION" == *-* ]]; then options+=(--prerelease); fi
-          gh release create "v$PACKAGE_VERSION" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$tag" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" \
             --draft --target "$COMMIT_SHA" --title "Pyloros .NET $PACKAGE_VERSION" --notes "$notes" "${options[@]}"
+
+          # GitHub computes these digests from the files it received. A new draft may be listed late.
+          expected="$(cd "$RUNNER_TEMP/release" && sha256sum -- * | LC_ALL=C sort)"
+          for attempt in 1 2 3 4 5; do
+            uploaded="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" | LC_ALL=C sort)"
+            if [[ "$uploaded" == "$expected" ]]; then exit 0; fi
+            sleep "$((attempt * 2))"
+          done
+          echo "::error::The files in the draft $tag differ. Do not publish it."
+          exit 1
