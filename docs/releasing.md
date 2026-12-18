@@ -19,6 +19,9 @@ pack or push packages.
      refs to protected release branches/tags (`master` / `v*`).
    - Add the required **Environment secret**:
      - `NUGET_API_KEY` — scoped NuGet.org push API key
+   - `Pyloros.Managed.dll` is always signed with Authenticode before the push.
+     That uses the Certum secrets of the `release` environment; see
+     [Releasing the Windows tray](#releasing-the-windows-tray).
    - Optional (only if using `sign_package=true` for NuGet author signing):
      - `NUGET_SIGN_CERT_PFX_B64` — base64-encoded PKCS#12 (`.pfx`) code-signing certificate
      - `NUGET_SIGN_CERT_PASSWORD` — password protecting the `.pfx` certificate
@@ -39,6 +42,10 @@ pack or push packages.
      `0/0`) is green on the exact release commit.
    - Dispatch **Release NuGet** with `ref=<exact release commit SHA or tag>`,
      `package_version=<SemVer>`, `dry_run=false`, and `sign_package=true|false`.
+     The commit must be on `master`.
+   - Approve the `release` environment to sign `Pyloros.Managed.dll`. Do not
+     approve it while a Pyloros or tray release is signing: they use the same
+     Certum account.
    - Approve the `nuget-org` GitHub Environment gate.
    - The workflow verifies SHA-256 digests and package contents again before
      pushing `Pyloros.<version>.nupkg` (and automatically uploading the matching

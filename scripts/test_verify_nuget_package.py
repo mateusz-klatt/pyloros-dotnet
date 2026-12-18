@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 
-from verify_nuget_package import EXPECTED_ASSEMBLY_ENTRY, EXPECTED_PDB_ENTRY, verify_packages
+from verify_nuget_package import EXPECTED_ASSEMBLY_ENTRY, EXPECTED_PDB_ENTRY, main, verify_packages
 
 
 VALID_NUSPEC = """<?xml version="1.0" encoding="utf-8"?>
@@ -66,6 +66,39 @@ class VerifyNugetPackageTest(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertTrue(lines[0].endswith(f"  Pyloros.{version}.nupkg"))
             self.assertTrue(lines[1].endswith(f"  Pyloros.{version}.snupkg"))
+
+    def test_replaces_only_the_assembly_with_the_signed_file(self):
+        version = "1.1.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo, pkg_dir = base / "repo", base / "out"
+            repo.mkdir()
+            pkg_dir.mkdir()
+            _make_repo(repo)
+            entries = {
+                "Pyloros.nuspec": VALID_NUSPEC.format(version=version, license="Apache-2.0").encode(),
+                EXPECTED_ASSEMBLY_ENTRY: b"MZ-managed-dll",
+                **{name: (repo / name).read_bytes() for name in ("LICENSE", "NOTICE", "README.md")},
+            }
+            package = pkg_dir / f"Pyloros.{version}.nupkg"
+            _write_zip(package, entries)
+            _write_zip(pkg_dir / f"Pyloros.{version}.snupkg", {EXPECTED_PDB_ENTRY: b"BSJB-pdb"})
+            common = ["--repo", str(repo), "--dir", str(pkg_dir), "--version", version]
+
+            extracted = base / "extracted.dll"
+            main([*common, "--extract-assembly", str(extracted)])
+            self.assertEqual(extracted.read_bytes(), b"MZ-managed-dll")
+
+            signed = base / "signed.dll"
+            signed.write_bytes(b"MZ-managed-dll-signed")
+            main([*common, "--signed-assembly", str(signed)])
+            with zipfile.ZipFile(package) as zf:
+                self.assertEqual(
+                    {name: zf.read(name) for name in zf.namelist()},
+                    {**entries, EXPECTED_ASSEMBLY_ENTRY: b"MZ-managed-dll-signed"},
+                )
+            with self.assertRaisesRegex(ValueError, "is not the signed assembly"):
+                verify_packages(repo, pkg_dir, version, assembly_sha256="0" * 64)
 
     def test_rejects_leaked_demo_missing_notice_bad_license_and_extra_package(self):
         version = "1.1.0"

@@ -102,6 +102,7 @@ def verify_packages(
     version: str,
     *,
     write_checksums: Path | None = None,
+    assembly_sha256: str | None = None,
 ) -> tuple[Path, Path]:
     if not SEMVER_PATTERN.fullmatch(version):
         raise ValueError(f"Invalid NuGet package version: {version!r}")
@@ -132,6 +133,10 @@ def verify_packages(
         names = _validate_archive_entries(zf, expected_nupkg.name)
         if EXPECTED_ASSEMBLY_ENTRY not in names or len(zf.read(EXPECTED_ASSEMBLY_ENTRY)) == 0:
             raise ValueError(f"{EXPECTED_ASSEMBLY_ENTRY} missing or empty in {expected_nupkg.name}")
+        if assembly_sha256 is not None:
+            actual = hashlib.sha256(zf.read(EXPECTED_ASSEMBLY_ENTRY)).hexdigest()
+            if actual != assembly_sha256:
+                raise ValueError(f"{EXPECTED_ASSEMBLY_ENTRY} is not the signed assembly: {actual}")
         if "Pyloros.nuspec" not in names:
             raise ValueError(f"Pyloros.nuspec missing from {expected_nupkg.name}")
         _verify_nuspec(zf.read("Pyloros.nuspec"), version)
@@ -156,20 +161,49 @@ def verify_packages(
     return expected_nupkg, expected_snupkg
 
 
+def extract_assembly(package: Path, target: Path) -> None:
+    with zipfile.ZipFile(package) as zf:
+        target.write_bytes(zf.read(EXPECTED_ASSEMBLY_ENTRY))
+
+
+def replace_assembly(package: Path, assembly: Path) -> None:
+    """Put the signed assembly into the package and keep every other entry."""
+    temporary = package.with_suffix(".tmp")
+    with zipfile.ZipFile(package) as source, zipfile.ZipFile(temporary, "x", zipfile.ZIP_DEFLATED) as target:
+        if source.namelist().count(EXPECTED_ASSEMBLY_ENTRY) != 1:
+            raise ValueError(f"Expected one {EXPECTED_ASSEMBLY_ENTRY} in {package.name}")
+        for item in source.infolist():
+            signed = item.filename == EXPECTED_ASSEMBLY_ENTRY
+            target.writestr(item, assembly.read_bytes() if signed else source.read(item), zipfile.ZIP_DEFLATED)
+    temporary.replace(package)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--dir", dest="package_dir", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--write-checksums", type=Path, default=None)
+    parser.add_argument("--extract-assembly", type=Path, default=None,
+                        help="Write the verified package's assembly to this file")
+    parser.add_argument("--signed-assembly", type=Path, default=None,
+                        help="Replace the package's assembly with this signed file before verification")
     args = parser.parse_args(argv)
+
+    assembly_sha256 = None
+    if args.signed_assembly is not None:
+        replace_assembly(args.package_dir / f"{EXPECTED_PACKAGE_ID}.{args.version}.nupkg", args.signed_assembly)
+        assembly_sha256 = sha256_file(args.signed_assembly)
 
     nupkg, snupkg = verify_packages(
         args.repo,
         args.package_dir,
         args.version,
         write_checksums=args.write_checksums,
+        assembly_sha256=assembly_sha256,
     )
+    if args.extract_assembly is not None:
+        extract_assembly(nupkg, args.extract_assembly)
     print(f"Verified NuGet package: {nupkg.name}")
     print(f"Verified NuGet symbols: {snupkg.name}")
     return 0
