@@ -51,6 +51,11 @@ foreach ($binary in $binaries) {
     Write-Output "Signed: $($binary.Name)"
 }
 
+foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+    $file = Get-Item -LiteralPath (Join-Path $target $name)
+    if ($file.Length -eq 0) { throw "The installed $name is empty." }
+}
+
 $process = Start-Process -FilePath (Join-Path $target 'unins000.exe') -ArgumentList $silent -PassThru -Wait
 if ($process.ExitCode -ne 0) { throw "The uninstaller failed: $($process.ExitCode)" }
 # The uninstaller deletes itself from a temporary copy shortly after it exits.

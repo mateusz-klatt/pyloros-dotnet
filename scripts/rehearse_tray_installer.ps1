@@ -58,11 +58,14 @@ if ($first -cne $second) { throw 'Two exports of the files to sign differ.' }
 $proxy = Join-Path $WorkDirectory 'pylorosctl.exe'
 Copy-Item -LiteralPath (Join-Path $signed 'Pyloros.Tray.exe') -Destination $proxy
 Add-Signature $proxy
+$notices = Join-Path $WorkDirectory 'notices.md'
+Set-Content -LiteralPath $notices -Value 'Rehearsal notices'
 $release = @{
     SignedDirectory = $signed
     SignerThumbprint = $certificate.Thumbprint
     ProxyExe = $proxy
     ProxySha256 = (Get-FileHash -LiteralPath $proxy -Algorithm SHA256).Hash.ToLowerInvariant()
+    ProxyNotices = $notices
     OutputDirectory = Join-Path $WorkDirectory 'installer'
 }
 
