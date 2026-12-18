@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -10,6 +11,13 @@ public sealed record PylorosPaths(string DataDirectory)
 {
     public static PylorosPaths Default => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Pyloros"));
+
+    /// <summary>The installer always uses a folder directly under Program Files.</summary>
+    public static bool IsInstallDirectory(string directory) =>
+        string.Equals(
+            Path.GetDirectoryName(directory),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            StringComparison.OrdinalIgnoreCase);
 
     public string Config => Path.Combine(DataDirectory, "proxy.conf");
 
@@ -26,7 +34,8 @@ public sealed record PylorosPaths(string DataDirectory)
 /// proxy.conf only after the tray has checked the new configuration and saved the files.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class ClientIssuer(PylorosPaths paths, string installDirectory, IPylorosCtl ctl, PathTrust trust)
+public sealed class ClientIssuer(
+    PylorosPaths paths, string installDirectory, IPylorosCtl ctl, PathTrust trust, Func<string, bool> confirm)
 {
     public async Task RunAsync(string name, Stream channel, CancellationToken token)
     {
@@ -51,6 +60,7 @@ public sealed class ClientIssuer(PylorosPaths paths, string installDirectory, IP
             throw new AddClientException("The client name is not valid.");
 
         trust.RequireProtected(installDirectory);
+        trust.RequireProtected(Path.Combine(installDirectory, "pylorosctl.exe"));
         trust.RequireProtected(paths.DataDirectory);
         trust.RequireProtected(paths.Config);
         trust.RequirePrivate(paths.CaDirectory);
@@ -64,8 +74,12 @@ public sealed class ClientIssuer(PylorosPaths paths, string installDirectory, IP
 
         string config = await File.ReadAllTextAsync(paths.Config, token);
         if (ProxyConfigText.HasClient(config, name))
-            throw new AddClientException($"proxy.conf already has a client named {name}.");
+            throw ProxyConfigText.DuplicateName(name);
         RequireSameCa(config);
+        foreach (string abandoned in Directory.GetDirectories(paths.CaDirectory, "issue-*"))
+            TryCleanUp(() => Directory.Delete(abandoned, recursive: true));
+        if (!confirm(name))
+            throw new AddClientException("The administrator declined. The client was not added.");
 
         string work = Path.Combine(paths.CaDirectory, $"issue-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -93,10 +107,24 @@ public sealed class ClientIssuer(PylorosPaths paths, string installDirectory, IP
         }
         finally
         {
-            Directory.Delete(work, recursive: true);
-            File.Delete(paths.ConfigCandidate);
+            // The client may already be in proxy.conf, so a file that another program holds open
+            // must not turn this into a failure. Both paths stay closed to ordinary accounts.
+            TryCleanUp(() => Directory.Delete(work, recursive: true));
+            TryCleanUp(() => File.Delete(paths.ConfigCandidate));
         }
         await AddClientChannel.SendDoneAsync(channel, token);
+    }
+
+    private static void TryCleanUp(Action delete)
+    {
+        try
+        {
+            delete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("Could not remove a temporary file: {0}", ex.GetType().Name);
+        }
     }
 
     private void RequireSameCa(string config)

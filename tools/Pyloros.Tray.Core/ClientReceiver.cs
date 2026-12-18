@@ -26,20 +26,17 @@ public sealed class ClientReceiver(PylorosPaths paths, IPylorosCtl ctl)
             await WriteNewAsync(directory, "ca.pem", files.CaCertificate, token);
             await WriteNewAsync(directory, "client.pem", files.Certificate, token);
             await WriteNewAsync(directory, "client.key", files.Key, token);
-            await AddClientChannel.SendAcceptAsync(channel, token);
-            try
-            {
-                await AddClientChannel.ReceiveDoneAsync(channel, token);
-            }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException)
-            {
-                // The change may already be in place, so the only copy of the key has to stay.
-                keep = true;
-                throw new AddClientException(
-                    $"The result is unknown. Check whether proxy.conf lists {name}. The files are in {directory}.", ex);
-            }
+            // From here on proxy.conf may already list the client, so its only key has to stay.
             keep = true;
+            await AddClientChannel.SendAcceptAsync(channel, token);
+            await AddClientChannel.ReceiveDoneAsync(channel, token);
             return directory;
+        }
+        catch (Exception ex) when (keep && ex is AddClientException or IOException or OperationCanceledException)
+        {
+            throw new AddClientException(
+                $"Adding the client may have failed. Check whether proxy.conf lists {name}. "
+                + $"If it does, the client files are in {directory}. If not, delete that folder and try again.", ex);
         }
         finally
         {

@@ -7,9 +7,6 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is [AddClientHelper.Argument, var clientName, var pipeId])
-            return AddClientHelper.Run(clientName, pipeId);
-
         using var singleInstance = new Mutex(initiallyOwned: true, @"Local\PylorosTray", out bool createdNew);
         if (!createdNew)
             return 0;

@@ -7,58 +7,25 @@ using Pyloros.Tray.Core;
 
 namespace Pyloros.Tray;
 
-/// <summary>
-/// Runs the elevated step in a second, short-lived copy of the tray. Only the client name and a
-/// random pipe name are passed to it. All paths are fixed.
-/// </summary>
+/// <summary>Starts the elevated Pyloros.Tray.AddClient.exe and receives the client files from it.</summary>
 internal static class AddClientHelper
 {
-    internal const string Argument = "--add-client";
     private const int UacCancelled = 1223;
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(2);
 
-    private static string InstallDirectory => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-    private static string CtlPath => Path.Combine(InstallDirectory, "pylorosctl.exe");
-
-    /// <summary>The elevated process.</summary>
-    internal static int Run(string name, string pipeId)
-    {
-        if (!Environment.IsPrivilegedProcess
-            || !ProxyConfigText.IsValidClientName(name)
-            || !Guid.TryParseExact(pipeId, "N", out Guid id))
-        {
-            return 2;
-        }
-
-        using var timeout = new CancellationTokenSource(Limit);
-        // Identification keeps the other end from acting as the administrator.
-        using var pipe = new NamedPipeClientStream(
-            ".", PipeName(id), PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-        var issuer = new ClientIssuer(PylorosPaths.Default, InstallDirectory, new PylorosCtl(CtlPath), new PathTrust());
-        try
-        {
-            pipe.Connect(TimeSpan.FromSeconds(10));
-            issuer.RunAsync(name, pipe, timeout.Token).GetAwaiter().GetResult();
-            return 0;
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
-        {
-            return 1;
-        }
-    }
-
-    /// <summary>The tray's side. Returns the folder with the client files, or null if the user declined.</summary>
+    /// <summary>Returns the folder with the client files, or null if the user declined the prompt.</summary>
     internal static async Task<string?> AddAsync(string name, string parent)
     {
-        new PathTrust().RequireProtected(InstallDirectory);
+        string installDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        if (!PylorosPaths.IsInstallDirectory(installDirectory))
+            throw new AddClientException("Install the tray with its installer to add clients.");
 
         var id = Guid.NewGuid();
         await using NamedPipeServerStream pipe = CreatePipe(id);
-        var startInfo = new ProcessStartInfo(Environment.ProcessPath!, [Argument, name, id.ToString("N")])
+        var startInfo = new ProcessStartInfo(
+            Path.Combine(installDirectory, "Pyloros.Tray.AddClient.exe"), [name, id.ToString("N")])
         {
             UseShellExecute = true,
             Verb = "runas",
-            WindowStyle = ProcessWindowStyle.Hidden,
         };
 
         Process helper;
@@ -73,7 +40,7 @@ internal static class AddClientHelper
         }
 
         using (helper)
-        using (var timeout = new CancellationTokenSource(Limit))
+        using (var timeout = new CancellationTokenSource(AddClientChannel.TimeLimit))
         {
             try
             {
@@ -82,7 +49,8 @@ internal static class AddClientHelper
                 if (await Task.WhenAny(connected, exited) == exited && !pipe.IsConnected)
                     throw new AddClientException("The administrator step stopped before it could add the client.");
                 await connected;
-                return await new ClientReceiver(PylorosPaths.Default, new PylorosCtl(CtlPath))
+                var ctl = new PylorosCtl(Path.Combine(installDirectory, "pylorosctl.exe"));
+                return await new ClientReceiver(PylorosPaths.Default, ctl)
                     .ReceiveAsync(pipe, name, parent, timeout.Token);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException)
@@ -91,8 +59,6 @@ internal static class AddClientHelper
             }
         }
     }
-
-    private static string PipeName(Guid id) => $"PylorosTray-AddClient-{id:N}";
 
     private static NamedPipeServerStream CreatePipe(Guid id)
     {
@@ -105,7 +71,8 @@ internal static class AddClientHelper
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             PipeAccessRights.ReadWrite, AccessControlType.Allow));
         return NamedPipeServerStreamAcl.Create(
-            PipeName(id), PipeDirection.InOut, maxNumberOfServerInstances: 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, inBufferSize: 0, outBufferSize: 0, security);
+            AddClientChannel.PipeName(id), PipeDirection.InOut, maxNumberOfServerInstances: 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+            inBufferSize: 0, outBufferSize: 0, security);
     }
 }

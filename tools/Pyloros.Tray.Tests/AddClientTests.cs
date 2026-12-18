@@ -22,6 +22,7 @@ public sealed class AddClientTests : IDisposable
     private readonly string _output;
     private readonly PylorosPaths _paths;
     private readonly PathTrust _trust = new(Me);
+    private bool _confirm = true;
 
     public AddClientTests()
     {
@@ -37,6 +38,7 @@ public sealed class AddClientTests : IDisposable
             PropagationFlags.None, AccessControlType.Allow));
         security.CreateDirectory(_root);
         Directory.CreateDirectory(_install);
+        File.WriteAllText(Path.Combine(_install, "pylorosctl.exe"), string.Empty);
         Directory.CreateDirectory(_output);
         Directory.CreateDirectory(_paths.CaDirectory);
     }
@@ -120,6 +122,29 @@ public sealed class AddClientTests : IDisposable
     }
 
     [Fact]
+    public void RulesForFilesCreatedLaterAreChecked()
+    {
+        AllowLater(new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null), FileSystemRights.FullControl);
+        _trust.RequirePrivate(_paths.CaDirectory);
+
+        AllowLater(Users, FileSystemRights.Read);
+        _trust.RequireProtected(_paths.CaDirectory);
+        Assert.Throws<AddClientException>(() => _trust.RequirePrivate(_paths.CaDirectory));
+
+        AllowLater(Users, FileSystemRights.WriteData);
+        Assert.Throws<AddClientException>(() => _trust.RequireProtected(_paths.CaDirectory));
+
+        void AllowLater(SecurityIdentifier sid, FileSystemRights rights)
+        {
+            var info = new DirectoryInfo(_paths.CaDirectory);
+            DirectorySecurity security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(
+                sid, rights, InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+    }
+
+    [Fact]
     public void ProgramFilesIsProtected() =>
         new PathTrust().RequireProtected(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
 
@@ -165,9 +190,57 @@ public sealed class AddClientTests : IDisposable
         AssertUnchanged(before);
     }
 
+    [Fact]
+    public async Task ClientIsAddedWhenATemporaryFileCannotBeRemoved()
+    {
+        WriteProxyFiles();
+        using var ctl = new FakeCtl { KeepWorkFolderOpen = true };
+        string folder = await AddAsync(ctl, "host-b");
+        Assert.True(File.Exists(Path.Combine(folder, "client.key")));
+        Assert.True(ProxyConfigText.HasClient(File.ReadAllText(_paths.Config), "host-b"));
+        Assert.Single(Directory.GetDirectories(_paths.CaDirectory));
+
+        ctl.Dispose();
+        await AddAsync(new FakeCtl(), "host-c");
+        AssertNoLeftovers();
+    }
+
+    [Fact]
+    public async Task NothingIsIssuedWhenTheAdministratorDeclines()
+    {
+        string before = WriteProxyFiles();
+        _confirm = false;
+        await AssertNotIssuedAsync("host-b", "declined");
+        AssertUnchanged(before);
+    }
+
+    [Fact]
+    public async Task ClientFilesStayWhenTheLastStepFails()
+    {
+        string before = WriteProxyFiles();
+        AddClientException error;
+        using (new FileStream(_paths.Config, FileMode.Open, FileAccess.Read, FileShare.Read))
+            error = await Assert.ThrowsAsync<AddClientException>(() => AddAsync(new FakeCtl(), "host-b"));
+        string folder = Path.Combine(_output, "pyloros-host-b");
+        Assert.Contains(folder, error.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(folder, "client.key")));
+        Assert.Equal(before, File.ReadAllText(_paths.Config));
+        AssertNoLeftovers();
+    }
+
+    [Fact]
+    public async Task ElevatedStepRefusesAReplaceablePylorosctl()
+    {
+        string before = WriteProxyFiles();
+        Allow(new FileInfo(Path.Combine(_install, "pylorosctl.exe")), Users, FileSystemRights.Write);
+        await AssertNotIssuedAsync("host-b", "pylorosctl.exe");
+        AssertUnchanged(before);
+    }
+
     [Theory]
     [InlineData("-bad")]
     [InlineData("host-a")]
+    [InlineData("HOST_A")]
     public async Task ElevatedStepRefusesInvalidAndExistingNames(string name)
     {
         string before = WriteProxyFiles();
@@ -239,38 +312,31 @@ public sealed class AddClientTests : IDisposable
     }
 
     /// <summary>
-    /// Runs only when PYLOROS_TEST_TRAY names an installed tray, in an elevated process on a
+    /// Runs only when PYLOROS_TEST_HELPER names the installed helper, in an elevated process on a
     /// machine prepared by scripts/test_add_client.ps1.
     /// </summary>
     [Fact]
-    public async Task InstalledTrayAddsAClientToProgramData()
+    public async Task InstalledHelperRefusesInvalidNamesAndPipesOfOtherPrograms()
     {
-        string? tray = Environment.GetEnvironmentVariable("PYLOROS_TEST_TRAY");
-        if (string.IsNullOrEmpty(tray))
+        string? helper = Environment.GetEnvironmentVariable("PYLOROS_TEST_HELPER");
+        if (string.IsNullOrEmpty(helper))
             return;
 
-        Assert.Equal(2, await RunHelperAsync(tray, "-bad", Guid.NewGuid()));
+        Assert.Equal(2, await RunHelperAsync(helper, "-bad", Guid.NewGuid()));
 
-        var ctl = new PylorosCtl(Path.Combine(Path.GetDirectoryName(tray)!, "pylorosctl.exe"));
         var id = Guid.NewGuid();
         await using var pipe = new NamedPipeServerStream(
-            $"PylorosTray-AddClient-{id:N}", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        Task<int> helper = RunHelperAsync(tray, "host-b", id);
+            AddClientChannel.PipeName(id), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Task<int> exitCode = RunHelperAsync(helper, "host-b", id);
         await pipe.WaitForConnectionAsync(timeout.Token);
-        string folder = await new ClientReceiver(PylorosPaths.Default, ctl)
-            .ReceiveAsync(pipe, "host-b", _output, timeout.Token);
-
-        Assert.Equal(0, await helper);
-        Assert.True(File.Exists(Path.Combine(folder, "client.key")));
-        Assert.True(ProxyConfigText.HasClient(File.ReadAllText(PylorosPaths.Default.Config), "host-b"));
-        Assert.True(await ctl.CheckConfigAsync(PylorosPaths.Default.Config, timeout.Token));
-        new PathTrust().RequireProtected(PylorosPaths.Default.Config);
+        Assert.Equal(0, await pipe.ReadAsync(new byte[1], timeout.Token));
+        Assert.Equal(2, await exitCode);
     }
 
-    private static async Task<int> RunHelperAsync(string tray, string name, Guid id)
+    private static async Task<int> RunHelperAsync(string path, string name, Guid id)
     {
-        using Process process = Process.Start(tray, ["--add-client", name, id.ToString("N")]);
+        using Process process = Process.Start(path, [name, id.ToString("N")]);
         await process.WaitForExitAsync();
         return process.ExitCode;
     }
@@ -294,7 +360,7 @@ public sealed class AddClientTests : IDisposable
             await using var client = new NamedPipeClientStream(
                 ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(timeout.Token);
-            await new ClientIssuer(_paths, _install, ctl, _trust).RunAsync(name, client, timeout.Token);
+            await new ClientIssuer(_paths, _install, ctl, _trust, _ => _confirm).RunAsync(name, client, timeout.Token);
         });
         try
         {
@@ -351,8 +417,11 @@ public sealed class AddClientTests : IDisposable
         file.SetAccessControl(security);
     }
 
-    private sealed class FakeCtl : IPylorosCtl
+    private sealed class FakeCtl : IPylorosCtl, IDisposable
     {
+        private FileStream? _open;
+
+        public bool KeepWorkFolderOpen { get; init; }
         public bool ConfigIsValid { get; init; } = true;
         public bool Issued { get; private set; }
 
@@ -362,10 +431,14 @@ public sealed class AddClientTests : IDisposable
             Issued = true;
             await File.WriteAllTextAsync(certificate, $"certificate {name}", token);
             await File.WriteAllTextAsync(key, $"key {name}", token);
+            if (KeepWorkFolderOpen)
+                _open = new FileStream(key + ".open", FileMode.CreateNew, FileAccess.Write, FileShare.None);
             return Fingerprint;
         }
 
         public Task<bool> CheckConfigAsync(string configPath, CancellationToken token) =>
             Task.FromResult(ConfigIsValid && File.Exists(configPath));
+
+        public void Dispose() => _open?.Dispose();
     }
 }

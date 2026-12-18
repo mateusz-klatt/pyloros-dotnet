@@ -30,7 +30,7 @@ function Assert-Sha256([string]$Path, [string]$Expected) {
 . (Join-Path $PSScriptRoot 'tray_signature.ps1')
 if (-not $PSBoundParameters.ContainsKey('SignerThumbprint')) { $SignerThumbprint = $PylorosSignerThumbprint }
 
-$trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll')
+$trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe')
 $source = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/installer/Pyloros.Tray.iss'
 $compiler = (Get-Item -LiteralPath $Iscc).FullName
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
@@ -43,7 +43,7 @@ try {
     Assert-Sha256 $archive $TraySha256
 
     $requiredFiles = @(
-        'Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll',
+        'Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe',
         'Pyloros.Tray.deps.json', 'Pyloros.Tray.runtimeconfig.json',
         'LICENSE', 'NOTICE', 'README.md', 'REVISION.txt'
     )

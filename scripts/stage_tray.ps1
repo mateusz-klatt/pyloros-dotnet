@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot
 $archiveName = "Pyloros.Tray-win-x64-$($Revision.Substring(0, 12)).zip"
 $stage = [IO.Directory]::CreateTempSubdirectory('pyloros-tray-stage-')
+$helper = [IO.Directory]::CreateTempSubdirectory('pyloros-tray-helper-')
 try {
     dotnet publish (Join-Path $repository 'tools/Pyloros.Tray/Pyloros.Tray.csproj') --configuration Release `
         --runtime win-x64 --self-contained false "-p:Version=$Version" --output $stage.FullName
@@ -19,6 +20,11 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $stage.FullName 'Pyloros.Tray.exe') -PathType Leaf)) {
         throw 'The Windows tray executable is missing from the publish output.'
     }
+
+    dotnet publish (Join-Path $repository 'tools/Pyloros.Tray.AddClient/Pyloros.Tray.AddClient.csproj') `
+        --configuration Release "-p:Version=$Version" --output $helper.FullName
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for the Add Client helper (exit code $LASTEXITCODE)." }
+    Copy-Item -LiteralPath (Join-Path $helper.FullName 'Pyloros.Tray.AddClient.exe') -Destination $stage.FullName
 
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE'), (Join-Path $repository 'NOTICE'),
         (Join-Path $repository 'tools/Pyloros.Tray/README.md') -Destination $stage.FullName
@@ -31,4 +37,5 @@ try {
 }
 finally {
     $stage.Delete($true)
+    $helper.Delete($true)
 }

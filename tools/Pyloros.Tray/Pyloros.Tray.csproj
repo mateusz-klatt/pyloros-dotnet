@@ -9,10 +9,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>false</IsPackable>
-    <!-- The tray also runs elevated for a moment. Environment variables set by the user must not
-         choose the runtime or load code into it. -->
-    <AppHostDotNetSearch>Global</AppHostDotNetSearch>
-    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Pyloros.Tray.Core/Pyloros.Tray.Core.csproj" />

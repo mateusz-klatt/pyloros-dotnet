@@ -16,6 +16,8 @@ public sealed record ClientFiles(byte[] CaCertificate, byte[] Certificate, byte[
 /// </summary>
 public static class AddClientChannel
 {
+    public static readonly TimeSpan TimeLimit = TimeSpan.FromMinutes(2);
+
     private const int MaxPayload = 65536;
     private const int HeaderSize = 5;
 
@@ -28,6 +30,8 @@ public static class AddClientChannel
         Done,
         Error,
     }
+
+    public static string PipeName(Guid id) => $"PylorosTray-AddClient-{id:N}";
 
     public static async Task SendFilesAsync(Stream stream, ClientFiles files, CancellationToken token)
     {

@@ -18,10 +18,14 @@ public static class ProxyConfigText
     public static string? FindValue(string text, string key) =>
         Entries(text).Where(entry => entry.Key == key).Select(entry => entry.Value).FirstOrDefault();
 
+    /// <summary>
+    /// Also matches names that differ only in case or in the kind of separator, because people
+    /// recognize a client by its name in the approval window.
+    /// </summary>
     public static bool HasClient(string text, string name) =>
         Entries(text).Any(entry => entry.Key == "allow_client"
             && entry.Value.Split([' ', '\t'], 2, StringSplitOptions.TrimEntries) is [_, var existing]
-            && existing.Equals(name, StringComparison.OrdinalIgnoreCase));
+            && Comparable(existing).Equals(Comparable(name), StringComparison.OrdinalIgnoreCase));
 
     public static string AddClient(string text, string fingerprint, string name)
     {
@@ -30,7 +34,7 @@ public static class ProxyConfigText
         if (fingerprint.Length != 64 || !fingerprint.All(char.IsAsciiHexDigitLower))
             throw new AddClientException("The certificate fingerprint is not valid.");
         if (HasClient(text, name))
-            throw new AddClientException($"proxy.conf already has a client named {name}.");
+            throw DuplicateName(name);
 
         string newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         string separator = text.Length == 0 || text.EndsWith('\n') ? string.Empty : newline;
@@ -39,6 +43,11 @@ public static class ProxyConfigText
             ? result
             : throw new AddClientException("proxy.conf is too large to add another client.");
     }
+
+    internal static AddClientException DuplicateName(string name) =>
+        new($"proxy.conf already has a client with the name {name} or a very similar one.");
+
+    private static string Comparable(string name) => name.Replace('_', '-').Replace('.', '-');
 
     private static IEnumerable<(string Key, string Value)> Entries(string text) =>
         from line in text.Split('\n')
