@@ -143,8 +143,12 @@ jobs:
             throw 'This Pyloros release has no notice for its C++ library. Use 1.2.0 or newer.'
           }
           $help = (& $proxy serve-proxy --help 2>&1) -join "`n"
+          # Pyloros 1.2.0 prints the help and exits with code 2.
+          if ($LASTEXITCODE -notin 0, 2) { throw "pylorosctl.exe failed with exit code $LASTEXITCODE." }
           if ($help -notmatch '--approval-mode') { throw 'This pylorosctl.exe does not support the tray.' }
           "sha256=$((Get-FileHash -LiteralPath $proxy -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          # The runner would report the code 2 from above as a failure.
+          exit 0
 
       - name: Run tray tests
         run: dotnet test tools/Pyloros.Tray.Tests/Pyloros.Tray.Tests.csproj --configuration Release
@@ -169,6 +173,8 @@ jobs:
             "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
           } >> $env:GITHUB_OUTPUT
           "MANIFEST" >> $env:GITHUB_OUTPUT
+          # Inno Setup stopped with code 2 to wait for the signature, as expected.
+          exit 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
