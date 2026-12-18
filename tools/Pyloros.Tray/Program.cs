@@ -7,6 +7,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is [AddClientHelper.Argument, var clientName, var pipeId])
+            return AddClientHelper.Run(clientName, pipeId);
+
         using var singleInstance = new Mutex(initiallyOwned: true, @"Local\PylorosTray", out bool createdNew);
         if (!createdNew)
             return 0;
@@ -35,8 +38,11 @@ internal static class Program
 
         bool allowAutostart = proxyExe is null
             || string.Equals(proxyExe, defaultProxyExe, StringComparison.OrdinalIgnoreCase);
+        bool allowAddClient = allowAutostart
+            && string.Equals(launchOptions.ConfigPath, defaultConfigPath, StringComparison.OrdinalIgnoreCase);
         ApplicationConfiguration.Initialize();
-        using var context = new TrayApplicationContext(launchOptions, trayExe, configPath, allowAutostart);
+        using var context = new TrayApplicationContext(
+            launchOptions, trayExe, configPath, allowAutostart, allowAddClient);
         Application.Run(context);
         return 0;
     }

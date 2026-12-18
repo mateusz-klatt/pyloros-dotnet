@@ -1,0 +1,371 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
+using Pyloros.Tray.Core;
+using Xunit;
+
+namespace Pyloros.Tray.Tests;
+
+[SupportedOSPlatform("windows")]
+public sealed class AddClientTests : IDisposable
+{
+    private static readonly string Fingerprint = new('a', 64);
+    private static readonly SecurityIdentifier Me = WindowsIdentity.GetCurrent().User!;
+    private static readonly SecurityIdentifier Users = new(WellKnownSidType.BuiltinUsersSid, null);
+
+    private readonly string _root;
+    private readonly string _install;
+    private readonly string _output;
+    private readonly PylorosPaths _paths;
+    private readonly PathTrust _trust = new(Me);
+
+    public AddClientTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"pyloros-add-client-{Guid.NewGuid():N}");
+        _install = Path.Combine(_root, "app");
+        _output = Path.Combine(_root, "out");
+        _paths = new PylorosPaths(Path.Combine(_root, "data"));
+
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            Me, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        security.CreateDirectory(_root);
+        Directory.CreateDirectory(_install);
+        Directory.CreateDirectory(_output);
+        Directory.CreateDirectory(_paths.CaDirectory);
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    [Theory]
+    [InlineData("workstation-a", true)]
+    [InlineData("a", true)]
+    [InlineData("build_2.example.internal", true)]
+    [InlineData("", false)]
+    [InlineData("-a", false)]
+    [InlineData("--force", false)]
+    [InlineData(".", false)]
+    [InlineData("a.", false)]
+    [InlineData("a b", false)]
+    [InlineData("a\nallow_client", false)]
+    [InlineData("..\\a", false)]
+    [InlineData("a/b", false)]
+    [InlineData("\"a\"", false)]
+    [InlineData("stacja-\u0105", false)]
+    public void ClientNameIsRestricted(string name, bool valid) =>
+        Assert.Equal(valid, ProxyConfigText.IsValidClientName(name));
+
+    [Fact]
+    public void MissingAndLongClientNamesAreRefused()
+    {
+        Assert.False(ProxyConfigText.IsValidClientName(null));
+        Assert.True(ProxyConfigText.IsValidClientName(new string('a', 64)));
+        Assert.False(ProxyConfigText.IsValidClientName(new string('a', 65)));
+    }
+
+    [Theory]
+    [InlineData("listen_port = 1\n", "listen_port = 1\nallow_client = {0} b\n")]
+    [InlineData("listen_port = 1", "listen_port = 1\nallow_client = {0} b\n")]
+    [InlineData("# c\r\nlisten_port = 1\r\n", "# c\r\nlisten_port = 1\r\nallow_client = {0} b\r\n")]
+    public void ClientIsAppendedWithoutChangingOtherLines(string before, string after) =>
+        Assert.Equal(string.Format(after, Fingerprint), ProxyConfigText.AddClient(before, Fingerprint, "b"));
+
+    [Fact]
+    public void DuplicateClientsAndOversizedConfigurationsAreRefused()
+    {
+        string config = $"# allow_client = {Fingerprint} old\n  allow_client={Fingerprint} \t Host-A\r\n";
+        Assert.True(ProxyConfigText.HasClient(config, "host-a"));
+        Assert.False(ProxyConfigText.HasClient(config, "old"));
+        Assert.Throws<AddClientException>(() => ProxyConfigText.AddClient(config, Fingerprint, "HOST-A"));
+        Assert.Throws<AddClientException>(() => ProxyConfigText.AddClient(string.Empty, "xyz", "b"));
+        Assert.Throws<AddClientException>(
+            () => ProxyConfigText.AddClient(new string('#', ProxyConfigText.MaxSize), Fingerprint, "b"));
+    }
+
+    [Fact]
+    public void FilesThatOtherAccountsCanChangeOrReadAreRefused()
+    {
+        string file = Path.Combine(_root, "file");
+        File.WriteAllText(file, "x");
+        // An elevated process creates files owned by Administrators, which are trusted as well.
+        _trust.RequireProtected(file);
+        _trust.RequirePrivate(file);
+
+        Allow(new FileInfo(file), Users, FileSystemRights.ReadAndExecute);
+        _trust.RequireProtected(file);
+        Assert.Throws<AddClientException>(() => _trust.RequirePrivate(file));
+
+        Allow(new FileInfo(file), Users, FileSystemRights.WriteData);
+        Assert.Throws<AddClientException>(() => _trust.RequireProtected(file));
+        Assert.Throws<AddClientException>(() => _trust.RequireProtected(Path.Combine(_root, "missing")));
+    }
+
+    [Fact]
+    public void FoldersOfOrdinaryAccountsAreRefused()
+    {
+        _trust.RequireProtected(_paths.DataDirectory);
+        Assert.Throws<AddClientException>(() => new PathTrust().RequireProtected(_paths.DataDirectory));
+
+        var info = new DirectoryInfo(_paths.DataDirectory);
+        DirectorySecurity security = info.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.CreateFiles, AccessControlType.Allow));
+        info.SetAccessControl(security);
+        Assert.Throws<AddClientException>(() => _trust.RequireProtected(_paths.DataDirectory));
+    }
+
+    [Fact]
+    public void ProgramFilesIsProtected() =>
+        new PathTrust().RequireProtected(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+
+    [Fact]
+    public async Task ClientIsIssuedSavedAndAdded()
+    {
+        string before = WriteProxyFiles();
+        string folder = await AddAsync(new FakeCtl(), "host-b");
+
+        Assert.Equal(Path.Combine(_output, "pyloros-host-b"), folder);
+        Assert.Equal("certificate host-b", File.ReadAllText(Path.Combine(folder, "client.pem")));
+        Assert.Equal("key host-b", File.ReadAllText(Path.Combine(folder, "client.key")));
+        Assert.Equal(File.ReadAllText(_paths.CaCertificate), File.ReadAllText(Path.Combine(folder, "ca.pem")));
+        Assert.Equal($"{before}allow_client = {Fingerprint} host-b\n", File.ReadAllText(_paths.Config));
+        AssertNoLeftovers();
+
+        IEnumerable<IdentityReference> accounts = new FileInfo(Path.Combine(folder, "client.key")).GetAccessControl()
+            .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(rule => rule.IdentityReference);
+        Assert.Equal(
+            new HashSet<IdentityReference> { Me, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) },
+            accounts.ToHashSet());
+    }
+
+    [Fact]
+    public async Task NothingChangesWhenTheProxyRejectsTheConfiguration()
+    {
+        string before = WriteProxyFiles();
+        var ctl = new FakeCtl { ConfigIsValid = false };
+        await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, "host-b"));
+        Assert.True(ctl.Issued);
+        AssertUnchanged(before);
+    }
+
+    [Fact]
+    public async Task NothingChangesWhenTheOutputFolderExists()
+    {
+        string before = WriteProxyFiles();
+        string existing = Path.Combine(_output, "pyloros-host-b");
+        Directory.CreateDirectory(existing);
+        await Assert.ThrowsAsync<AddClientException>(() => AddAsync(new FakeCtl(), "host-b"));
+        Directory.Delete(existing);
+        AssertUnchanged(before);
+    }
+
+    [Theory]
+    [InlineData("-bad")]
+    [InlineData("host-a")]
+    public async Task ElevatedStepRefusesInvalidAndExistingNames(string name)
+    {
+        string before = WriteProxyFiles();
+        await AssertNotIssuedAsync(name, "name");
+        AssertUnchanged(before);
+    }
+
+    [Fact]
+    public async Task ElevatedStepRefusesAReadableCaKey()
+    {
+        string before = WriteProxyFiles();
+        Allow(new FileInfo(_paths.CaKey), Users, FileSystemRights.Read);
+        await AssertNotIssuedAsync("host-b", "ca.key");
+        AssertUnchanged(before);
+    }
+
+    [Fact]
+    public async Task ElevatedStepRefusesACaTheProxyDoesNotUse()
+    {
+        string before = WriteProxyFiles();
+        File.WriteAllText(_paths.CaCertificate, CreateCa());
+        await AssertNotIssuedAsync("host-b", "does not accept");
+        AssertUnchanged(before);
+    }
+
+    /// <summary>Runs only when PYLOROS_TEST_CTL names a real pylorosctl.exe, as in CI.</summary>
+    [Fact]
+    public async Task RealPylorosctlAcceptsTheNewClient()
+    {
+        string? executable = Environment.GetEnvironmentVariable("PYLOROS_TEST_CTL");
+        if (string.IsNullOrEmpty(executable))
+            return;
+
+        Pki("init-ca", "--out-dir", _paths.CaDirectory);
+        string ca = Path.Combine(_paths.DataDirectory, "ca.pem");
+        File.Copy(_paths.CaCertificate, ca);
+        // pylorosctl grants the key to the account that ran it, as the README explains.
+        string server = Path.Combine(_paths.DataDirectory, "server");
+        Pki("issue-server", "--ca-cert", _paths.CaCertificate, "--ca-key", _paths.CaKey,
+            "--dns", "reader.example.internal", "--out-cert", server + ".pem", "--out-key", server + ".key");
+        File.WriteAllText(_paths.Config, $"""
+            listen_host = 127.0.0.1
+            listen_port = 18944
+            expected_host_header = reader.example.internal:18944
+            ca_cert = {ca}
+            server_cert = {server}.pem
+            server_key = {server}.key
+            allow_client = {Fingerprint} host-a
+            """);
+
+        var ctl = new PylorosCtl(executable);
+        string folder = await AddAsync(ctl, "host-b");
+
+        using var certificate = X509Certificate2.CreateFromPemFile(
+            Path.Combine(folder, "client.pem"), Path.Combine(folder, "client.key"));
+        string fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256).ToLowerInvariant();
+        Assert.True(certificate.HasPrivateKey);
+        Assert.EndsWith(
+            $"allow_client = {fingerprint} host-b", File.ReadAllText(_paths.Config).TrimEnd(), StringComparison.Ordinal);
+        Assert.True(await ctl.CheckConfigAsync(_paths.Config, CancellationToken.None));
+        AssertNoLeftovers();
+
+        void Pki(params string[] arguments)
+        {
+            using Process process = Process.Start(executable, ["pki", .. arguments]);
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+        }
+    }
+
+    /// <summary>
+    /// Runs only when PYLOROS_TEST_TRAY names an installed tray, in an elevated process on a
+    /// machine prepared by scripts/test_add_client.ps1.
+    /// </summary>
+    [Fact]
+    public async Task InstalledTrayAddsAClientToProgramData()
+    {
+        string? tray = Environment.GetEnvironmentVariable("PYLOROS_TEST_TRAY");
+        if (string.IsNullOrEmpty(tray))
+            return;
+
+        Assert.Equal(2, await RunHelperAsync(tray, "-bad", Guid.NewGuid()));
+
+        var ctl = new PylorosCtl(Path.Combine(Path.GetDirectoryName(tray)!, "pylorosctl.exe"));
+        var id = Guid.NewGuid();
+        await using var pipe = new NamedPipeServerStream(
+            $"PylorosTray-AddClient-{id:N}", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        Task<int> helper = RunHelperAsync(tray, "host-b", id);
+        await pipe.WaitForConnectionAsync(timeout.Token);
+        string folder = await new ClientReceiver(PylorosPaths.Default, ctl)
+            .ReceiveAsync(pipe, "host-b", _output, timeout.Token);
+
+        Assert.Equal(0, await helper);
+        Assert.True(File.Exists(Path.Combine(folder, "client.key")));
+        Assert.True(ProxyConfigText.HasClient(File.ReadAllText(PylorosPaths.Default.Config), "host-b"));
+        Assert.True(await ctl.CheckConfigAsync(PylorosPaths.Default.Config, timeout.Token));
+        new PathTrust().RequireProtected(PylorosPaths.Default.Config);
+    }
+
+    private static async Task<int> RunHelperAsync(string tray, string name, Guid id)
+    {
+        using Process process = Process.Start(tray, ["--add-client", name, id.ToString("N")]);
+        await process.WaitForExitAsync();
+        return process.ExitCode;
+    }
+
+    private async Task AssertNotIssuedAsync(string name, string reason)
+    {
+        var ctl = new FakeCtl();
+        var error = await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, name));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.False(ctl.Issued);
+    }
+
+    private async Task<string> AddAsync(IPylorosCtl ctl, string name)
+    {
+        string pipeName = $"pyloros-test-{Guid.NewGuid():N}";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var server = new NamedPipeServerStream(
+            pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        Task elevated = Task.Run(async () =>
+        {
+            await using var client = new NamedPipeClientStream(
+                ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeout.Token);
+            await new ClientIssuer(_paths, _install, ctl, _trust).RunAsync(name, client, timeout.Token);
+        });
+        try
+        {
+            await server.WaitForConnectionAsync(timeout.Token);
+            return await new ClientReceiver(_paths, ctl).ReceiveAsync(server, name, _output, timeout.Token);
+        }
+        finally
+        {
+            // The tray closes the pipe when it gives up, and the elevated step then cleans up.
+            await server.DisposeAsync();
+            Assert.True(await Record.ExceptionAsync(() => elevated) is null or IOException);
+        }
+    }
+
+    private string WriteProxyFiles()
+    {
+        string ca = Path.Combine(_paths.DataDirectory, "ca.pem");
+        File.WriteAllText(ca, CreateCa());
+        File.Copy(ca, _paths.CaCertificate);
+        File.WriteAllText(_paths.CaKey, "ca key");
+        string config = $"ca_cert = {ca}\nallow_client = {new string('b', 64)} host-a\n";
+        File.WriteAllText(_paths.Config, config);
+        return config;
+    }
+
+    private void AssertUnchanged(string config)
+    {
+        Assert.Equal(config, File.ReadAllText(_paths.Config));
+        Assert.Empty(Directory.GetFileSystemEntries(_output));
+        AssertNoLeftovers();
+    }
+
+    private void AssertNoLeftovers()
+    {
+        Assert.False(File.Exists(_paths.ConfigCandidate));
+        Assert.Equal(
+            ["ca.key", "ca.pem"],
+            Directory.GetFileSystemEntries(_paths.CaDirectory).Select(path => Path.GetFileName(path)).Order());
+    }
+
+    private static string CreateCa()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Test CA", key, HashAlgorithmName.SHA256);
+        using X509Certificate2 certificate = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        return certificate.ExportCertificatePem();
+    }
+
+    private static void Allow(FileInfo file, SecurityIdentifier sid, FileSystemRights rights)
+    {
+        FileSecurity security = file.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(sid, rights, AccessControlType.Allow));
+        file.SetAccessControl(security);
+    }
+
+    private sealed class FakeCtl : IPylorosCtl
+    {
+        public bool ConfigIsValid { get; init; } = true;
+        public bool Issued { get; private set; }
+
+        public async Task<string> IssueClientAsync(
+            string caCertificate, string caKey, string name, string certificate, string key, CancellationToken token)
+        {
+            Issued = true;
+            await File.WriteAllTextAsync(certificate, $"certificate {name}", token);
+            await File.WriteAllTextAsync(key, $"key {name}", token);
+            return Fingerprint;
+        }
+
+        public Task<bool> CheckConfigAsync(string configPath, CancellationToken token) =>
+            Task.FromResult(ConfigIsValid && File.Exists(configPath));
+    }
+}

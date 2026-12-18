@@ -14,6 +14,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _stopItem;
     private readonly ToolStripMenuItem _restartItem;
     private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _addClientItem;
     private readonly ProxySupervisor _supervisor;
     private readonly AutostartManager _autostart;
     private readonly ProxyLaunchOptions _launchOptions;
@@ -30,7 +31,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         ProxyLaunchOptions launchOptions,
         string trayExecutablePath,
         string? explicitConfigArg,
-        bool allowAutostart)
+        bool allowAutostart,
+        bool allowAddClient)
     {
         _launchOptions = launchOptions;
         _trayExecutablePath = trayExecutablePath;
@@ -56,6 +58,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Enabled = allowAutostart,
             ToolTipText = allowAutostart ? string.Empty : "Autostart requires the sibling pylorosctl.exe.",
         };
+        _addClientItem = new ToolStripMenuItem("Add Client...", null, async (_, _) => await AddClientAsync())
+        {
+            Enabled = allowAddClient,
+            ToolTipText = allowAddClient
+                ? string.Empty
+                : "Adding clients requires the sibling pylorosctl.exe and the default proxy.conf.",
+        };
         var openConfigItem = new ToolStripMenuItem("Open Config Folder", null, (_, _) => OpenConfigFolder());
         var exitItem = new ToolStripMenuItem("Exit", null, async (_, _) => await ExitAsync());
 
@@ -69,6 +78,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _restartItem,
             new ToolStripSeparator(),
             _autostartItem,
+            _addClientItem,
             openConfigItem,
             new ToolStripSeparator(),
             exitItem,
@@ -152,6 +162,41 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             _notifyIcon.ShowBalloonTip(4000, "Pyloros Autostart", ex.Message, ToolTipIcon.Warning);
         }
+    }
+
+    private async Task AddClientAsync()
+    {
+        using var dialog = new AddClientDialog();
+        _addClientItem.Enabled = false;
+        try
+        {
+            if (dialog.ShowDialog() != DialogResult.OK)
+                return;
+            string? folder = await AddClientHelper.AddAsync(dialog.ClientName, dialog.Folder);
+            if (folder is null)
+                return;
+            await RestartAfterApprovalAsync();
+            MessageBox.Show(
+                $"{dialog.ClientName} was added.\n\nIts files are in {folder}. "
+                + "Move them to the client over a channel you trust, then delete them here.",
+                "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _addClientItem.Enabled = true;
+        }
+    }
+
+    private async Task RestartAfterApprovalAsync()
+    {
+        while (!_disposed && _supervisor.GetState().ActiveApproval is not null)
+            await Task.Delay(250);
+        if (!_disposed && _supervisor.IsRunning)
+            await RestartProxyAsync();
     }
 
     private void OpenConfigFolder()

@@ -113,6 +113,50 @@ The preview includes the tray application only. It has its own Program Files
 directory and entry in Installed Apps. The preview is not signed. Use `-Preview`
 and omit the proxy and signing arguments to compile that variant locally.
 
+## Adding a client
+
+**Add Client...** in the tray menu issues a certificate for a new client and adds
+it to `proxy.conf`. Windows asks for administrator rights, because only
+administrators can read the CA key. The tray and the proxy never open it.
+
+The tray saves `ca.pem`, `client.pem` and `client.key` in a new `pyloros-<name>`
+folder that only your account and SYSTEM can open. Move the files to the client
+over a channel you trust, then delete the folder. The certificate is valid for
+365 days. The tray restarts the proxy after any open request has ended.
+
+If the proxy rejects the new configuration, or the files cannot be saved,
+`proxy.conf` stays as it was.
+
+### Where the CA key lives
+
+| Path | Who can open it |
+| --- | --- |
+| `C:\ProgramData\Pyloros` with `proxy.conf`, `ca.pem`, `server.pem`, `server.key` | Administrators and SYSTEM. The tray's account can read. |
+| `C:\ProgramData\Pyloros\ca` with `ca.pem` and `ca.key` | Administrators and SYSTEM only |
+
+Keeping `ca.key` on the reader host has a cost: anyone with administrator rights
+there can issue certificates, including one for the reader's name. Keep an
+offline backup. To keep the key offline instead, leave out the `ca` folder and
+issue certificates with `pylorosctl pki issue-client` on another machine.
+
+The installer does not create a CA. Copy the files above into place, then run
+these commands in PowerShell as administrator. Set `$account` to the account that
+runs the tray:
+
+```powershell
+$account = "$env:USERDOMAIN\$env:USERNAME"
+$data = "$env:ProgramData\Pyloros"
+icacls $data /setowner '*S-1-5-32-544' /T
+icacls "$data\*" /reset /T
+icacls $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${account}:(OI)(CI)RX"
+icacls "$data\ca" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+```
+
+**Add Client...** refuses to run if other accounts can change these files or read
+the `ca` folder. It needs the default paths, so it is disabled when the tray was
+started with another `--config` or `--proxy-exe`. Paths in `proxy.conf` must be
+full paths.
+
 ## Usage
 
 ```powershell
