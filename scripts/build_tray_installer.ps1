@@ -10,8 +10,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Public')][string]$ProxyExe,
     [Parameter(Mandatory, ParameterSetName = 'Public')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ProxySha256,
     [Parameter(Mandatory, ParameterSetName = 'Public')][string]$SignedDirectory,
-    # SHA-1 thumbprint of the Pyloros code-signing certificate.
-    [Parameter(ParameterSetName = 'Public')][ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint = '9C837C68415187A72D88612BDF14FCB0D6623D67',
+    # Only for the CI rehearsal. The default is the Pyloros certificate.
+    [Parameter(ParameterSetName = 'Public')][ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint,
     # Write the unsigned files that need a signature before the Public run.
     [Parameter(Mandatory, ParameterSetName = 'PrepareSigning')][switch]$PrepareSigning,
     [Parameter(Mandatory, ParameterSetName = 'Preview')][switch]$Preview
@@ -28,6 +28,7 @@ function Assert-Sha256([string]$Path, [string]$Expected) {
 }
 
 . (Join-Path $PSScriptRoot 'tray_signature.ps1')
+if (-not $PSBoundParameters.ContainsKey('SignerThumbprint')) { $SignerThumbprint = $PylorosSignerThumbprint }
 
 $trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll')
 $source = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/installer/Pyloros.Tray.iss'

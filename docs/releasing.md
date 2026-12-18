@@ -61,6 +61,8 @@ Without them, the workflow stops before it signs anything.
    cannot use a draft.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
    The workflow checks the provenance and signature of `pylorosctl.exe`.
+   Do not run it at the same time as a Pyloros release: both log in to the same
+   Certum account.
 3. Approve the `release` environment twice: for the tray files with the
    uninstaller, and then for the finished installer.
 4. The workflow installs the package on a clean runner, checks the signature of
