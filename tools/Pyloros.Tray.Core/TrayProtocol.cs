@@ -74,8 +74,9 @@ public static class TrayProtocol
                 _ => false,
             };
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
+            // GetString throws InvalidOperationException for an unpaired surrogate escape.
             return false;
         }
     }
