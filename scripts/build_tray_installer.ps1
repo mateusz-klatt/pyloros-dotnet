@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?\z')][string]$Version,
     [Parameter(Mandatory, ParameterSetName = 'Public')][string]$ProxyExe,
     [Parameter(Mandatory, ParameterSetName = 'Public')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$ProxySha256,
+    # The third-party notices from the same Pyloros release as the proxy.
+    [Parameter(Mandatory, ParameterSetName = 'Public')][string]$ProxyNotices,
     [Parameter(Mandatory, ParameterSetName = 'Public')][string]$SignedDirectory,
     # Only for the CI rehearsal. The default is the Pyloros certificate.
     [Parameter(ParameterSetName = 'Public')][ValidatePattern('\A[0-9A-F]{40}\z')][string]$SignerThumbprint,
@@ -87,6 +89,7 @@ try {
         Copy-Item -LiteralPath $ProxyExe -Destination $proxy
         Assert-Sha256 $proxy $ProxySha256
         Assert-TraySignature $proxy $SignerThumbprint
+        Copy-Item -LiteralPath $ProxyNotices -Destination (Join-Path $payload 'THIRD_PARTY_NOTICES.md')
 
         $uninstaller = Get-TrayUninstaller $SignedDirectory
         Copy-Item -LiteralPath $uninstaller -Destination $uninstallerDirectory
