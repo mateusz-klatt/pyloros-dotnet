@@ -62,7 +62,8 @@ pack or push packages.
 
 2. **Dispatch live NuGet.org push**
    - Confirm `.NET CI` (5-RID interop + Native AOT + combined coverage + Sonar
-     `0/0`) is green on the exact release commit.
+     `0/0`) is green on the exact release commit. The workflow enforces this
+     automatically via `scripts/check_release_ci.py` when `dry_run=false`.
    - Dispatch **Release NuGet** with `ref=<exact release commit SHA or tag>`,
      `package_version=<SemVer>`, `dry_run=false`, and `sign_package=true|false`.
      The commit must be on `master`.
@@ -114,7 +115,9 @@ Without them, the workflow stops before it signs anything.
    cannot use a draft. It needs 1.2.0 or newer: earlier releases have no notice
    for the C++ library in `pylorosctl.exe`, and the installer must include it.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
-   The workflow checks the provenance and signature of `pylorosctl.exe`.
+   The workflow verifies that `.NET CI` passed on the exact `master` commit
+   (`scripts/check_release_ci.py`) and checks the provenance and signature of
+   `pylorosctl.exe`.
    Do not run it at the same time as a Pyloros, pyloros-java or NuGet release:
    all of them log in to the same Certum account.
 3. Approve the `release` environment twice: for the tray files with the
