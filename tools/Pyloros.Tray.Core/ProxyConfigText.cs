@@ -45,7 +45,8 @@ public static class ProxyConfigText
     }
 
     internal static AddClientException DuplicateName(string name) =>
-        new($"proxy.conf already has a client with the name {name} or a very similar one.");
+        new($"proxy.conf already has a client with the name {name} or a very similar one. "
+            + "Choose another name, or remove the existing allow_client line from proxy.conf first.");
 
     private static string Comparable(string name) => name.Replace('_', '-').Replace('.', '-');
 

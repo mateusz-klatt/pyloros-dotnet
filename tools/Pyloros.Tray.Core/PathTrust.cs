@@ -73,7 +73,12 @@ public sealed class PathTrust
                     || ((int)rule.FileSystemRights & forbidden) == 0
                     || IsTrusted(rule));
         if (!restricted)
-            throw new AddClientException($"Accounts other than administrators can {action} {path}. See the tray README.");
+        {
+            string guidance = forbidden == ~0
+                ? "Restrict it to Administrators and SYSTEM only so the tray and proxy cannot read the CA key (see \"Where the CA key lives\" in the tray README)."
+                : "Restrict write access to Administrators and SYSTEM only (see \"Where the CA key lives\" in the tray README).";
+            throw new AddClientException($"Accounts other than administrators can {action} {path}. {guidance}");
+        }
     }
 
     // Rules that only apply to files created later count as well. CREATOR OWNER is the exception:

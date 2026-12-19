@@ -84,7 +84,9 @@ public sealed class AddClientTests : IDisposable
         string config = $"# allow_client = {Fingerprint} old\n  allow_client={Fingerprint} \t Host-A\r\n";
         Assert.True(ProxyConfigText.HasClient(config, "host-a"));
         Assert.False(ProxyConfigText.HasClient(config, "old"));
-        Assert.Throws<AddClientException>(() => ProxyConfigText.AddClient(config, Fingerprint, "HOST-A"));
+        AddClientException duplicate = Assert.Throws<AddClientException>(() => ProxyConfigText.AddClient(config, Fingerprint, "HOST-A"));
+        Assert.Contains("Choose another name", duplicate.Message, StringComparison.Ordinal);
+        Assert.Contains("allow_client", duplicate.Message, StringComparison.Ordinal);
         Assert.Throws<AddClientException>(() => ProxyConfigText.AddClient(string.Empty, "xyz", "b"));
         Assert.Throws<AddClientException>(
             () => ProxyConfigText.AddClient(new string('#', ProxyConfigText.MaxSize), Fingerprint, "b"));
@@ -101,10 +103,13 @@ public sealed class AddClientTests : IDisposable
 
         Allow(new FileInfo(file), Users, FileSystemRights.ReadAndExecute);
         _trust.RequireProtected(file);
-        Assert.Throws<AddClientException>(() => _trust.RequirePrivate(file));
+        AddClientException privateError = Assert.Throws<AddClientException>(() => _trust.RequirePrivate(file));
+        Assert.Contains("Administrators and SYSTEM only", privateError.Message, StringComparison.Ordinal);
+        Assert.Contains("CA key", privateError.Message, StringComparison.Ordinal);
 
         Allow(new FileInfo(file), Users, FileSystemRights.WriteData);
-        Assert.Throws<AddClientException>(() => _trust.RequireProtected(file));
+        AddClientException protectedError = Assert.Throws<AddClientException>(() => _trust.RequireProtected(file));
+        Assert.Contains("Restrict write access to Administrators and SYSTEM only", protectedError.Message, StringComparison.Ordinal);
         Assert.Throws<AddClientException>(() => _trust.RequireProtected(Path.Combine(_root, "missing")));
     }
 
