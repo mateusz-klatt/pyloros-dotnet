@@ -51,7 +51,7 @@ foreach ($binary in $binaries) {
     Write-Output "Signed: $($binary.Name)"
 }
 
-foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt') {
     $file = Get-Item -LiteralPath (Join-Path $target $name)
     if ($file.Length -eq 0) { throw "The installed $name is empty." }
 }
