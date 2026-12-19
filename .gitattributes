@@ -1,2 +1,3 @@
 # Windows checks out text files with CRLF, which breaks shell scripts.
 *.sh text eol=lf
+*.ico binary

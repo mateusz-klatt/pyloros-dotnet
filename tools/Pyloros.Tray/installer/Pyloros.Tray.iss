@@ -2,6 +2,10 @@
   #error PackageVersion must be supplied by the packaging script.
 #endif
 
+#ifndef SetupIconPath
+  #define SetupIconPath "..\pyloros.ico"
+#endif
+
 #ifdef Preview
   #define ProductName "Pyloros Tray Preview"
   #define ProductId "{{29E04DFF-ADE9-4FA7-BB6C-7FC536FC44E9}"
@@ -23,6 +27,7 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 UsePreviousAppDir=no
 PrivilegesRequired=admin
+SetupIconFile={#SetupIconPath}
 UninstallDisplayIcon={app}\Pyloros.Tray.exe
 OutputDir=out
 #ifdef Preview
