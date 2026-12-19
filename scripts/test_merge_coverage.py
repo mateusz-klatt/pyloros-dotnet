@@ -36,7 +36,7 @@ class MergeTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.repo = Path(tmp.name)
+        self.repo = Path(tmp.name).resolve()
         self.source = self.repo / "src/Pyloros/Abi.cs"
         self.source.parent.mkdir(parents=True)
         self.source.touch()

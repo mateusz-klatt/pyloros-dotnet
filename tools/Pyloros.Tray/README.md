@@ -175,5 +175,5 @@ default paths, so it is disabled when the tray was started with another
 .\Pyloros.Tray.exe
 
 # Explicit paths (e.g. pilot directory)
-.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
+.\Pyloros.Tray.exe --proxy-exe "C:\Program Files\Pyloros Tray\pylorosctl.exe" --config "C:\ProgramData\Pyloros\proxy.conf"
 ```
