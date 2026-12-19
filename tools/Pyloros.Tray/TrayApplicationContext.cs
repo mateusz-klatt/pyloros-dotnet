@@ -10,6 +10,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Control _uiMarshaler = new();
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _recentActivityItem;
     private readonly ToolStripMenuItem _startItem;
     private readonly ToolStripMenuItem _stopItem;
     private readonly ToolStripMenuItem _restartItem;
@@ -47,6 +48,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _supervisor.StateChanged += OnSupervisorStateChanged;
 
         _statusItem = new ToolStripMenuItem("Status: Stopped") { Enabled = false };
+        _recentActivityItem = new ToolStripMenuItem("Recent Activity");
+        _recentActivityItem.DropDownOpening += (_, _) => PopulateRecentActivity();
+        PopulateRecentActivity();
         _startItem = new ToolStripMenuItem("Start Proxy", null, (_, _) => StartProxy());
         _stopItem = new ToolStripMenuItem("Stop Proxy", null, async (_, _) => await StopProxyAsync());
         _restartItem = new ToolStripMenuItem("Restart Proxy", null, async (_, _) => await RestartProxyAsync());
@@ -63,6 +67,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.AddRange(
         [
             _statusItem,
+            _recentActivityItem,
             new ToolStripSeparator(),
             _startItem,
             _stopItem,
@@ -274,6 +279,31 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
         dialog.Show();
         dialog.Activate();
+    }
+
+    private void PopulateRecentActivity()
+    {
+        ToolStripItemCollection items = _recentActivityItem.DropDownItems;
+        while (items.Count > 0)
+        {
+            ToolStripItem existing = items[0];
+            items.RemoveAt(0);
+            existing.Dispose();
+        }
+
+        IReadOnlyList<string> lines = TrayStateMachine.FormatRecentActivity(
+            _supervisor.GetRecentActivity(), TimeZoneInfo.Local, DateTimeOffset.UtcNow);
+        if (lines.Count == 0)
+        {
+            items.Add(new ToolStripMenuItem("No activity yet") { Enabled = false });
+            return;
+        }
+
+        foreach (string line in lines)
+        {
+            string escaped = line.Replace("&", "&&", StringComparison.Ordinal);
+            items.Add(new ToolStripMenuItem(escaped) { Enabled = false });
+        }
     }
 
     private static string TruncateTooltip(string text) =>
