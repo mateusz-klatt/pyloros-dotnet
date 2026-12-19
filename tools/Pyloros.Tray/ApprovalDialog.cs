@@ -24,13 +24,13 @@ internal sealed class ApprovalDialog : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(420, 210);
+        ClientSize = new Size(440, 246);
 
         var header = new Label
         {
-            Text = "Compare this code with the remote prompt, then tap your token on the reader to approve:",
+            Text = "Match this code with the remote prompt, then tap your token on the reader to approve:",
             Location = new Point(16, 14),
-            Size = new Size(388, 36),
+            Size = new Size(408, 36),
         };
 
         _clientLabel = new Label
@@ -38,7 +38,7 @@ internal sealed class ApprovalDialog : Form
             Text = $"Client: {approval.ClientHost}",
             Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold),
             Location = new Point(16, 56),
-            Size = new Size(388, 22),
+            Size = new Size(408, 22),
         };
 
         _codeLabel = new Label
@@ -48,25 +48,32 @@ internal sealed class ApprovalDialog : Form
             TextAlign = ContentAlignment.MiddleCenter,
             BorderStyle = BorderStyle.FixedSingle,
             Location = new Point(16, 84),
-            Size = new Size(388, 52),
+            Size = new Size(408, 52),
+        };
+
+        var actionHint = new Label
+        {
+            Text = "Tap your token on the reader to approve. Reject is the only button here — click Reject or close this window to deny.",
+            Location = new Point(16, 144),
+            Size = new Size(408, 38),
         };
 
         _countdownLabel = new Label
         {
-            Location = new Point(16, 144),
-            Size = new Size(240, 22),
+            Location = new Point(16, 198),
+            Size = new Size(250, 22),
         };
 
         var rejectButton = new Button
         {
             Text = "Reject",
-            Location = new Point(304, 162),
+            Location = new Point(324, 194),
             Size = new Size(100, 32),
         };
         rejectButton.Click += (_, _) => Close();
         CancelButton = rejectButton;
 
-        Controls.AddRange([header, _clientLabel, _codeLabel, _countdownLabel, rejectButton]);
+        Controls.AddRange([header, _clientLabel, _codeLabel, actionHint, _countdownLabel, rejectButton]);
 
         _countdownTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
