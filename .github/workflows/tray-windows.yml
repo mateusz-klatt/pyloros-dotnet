@@ -97,6 +97,8 @@ jobs:
             -TrayArchive (Join-Path $staging $expectedFile) -TraySha256 $hash `
             -TrayRevision $env:REVISION -Iscc $env:ISCC `
             -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tray-installer-preview')
+          $previewExe = (Get-Item (Join-Path $env:RUNNER_TEMP 'tray-installer-preview/*-preview-setup.exe')).FullName
+          ./scripts/assert_tray_icon.ps1 -Executable $previewExe
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
