@@ -127,25 +127,25 @@ public sealed class TrayCoreTests
         sm.OnSessionUnlocked();
         sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
         sm.HandleEvent(new ProxyEvent(
-            ProxyEventKind.Requested, RequestId: 1, ClientHost: "holzera",
+            ProxyEventKind.Requested, RequestId: 1, ClientHost: "workstation-1",
             ComparisonCode: "2345-6789", RemainingMs: 15000));
-        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Approved, RequestId: 1, ClientHost: "holzera"));
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Approved, RequestId: 1, ClientHost: "workstation-1"));
 
         now = new DateTimeOffset(2026, 12, 18, 22, 5, 10, TimeSpan.Zero); // 00:05:10 local on Dec 19
         sm.HandleEvent(new ProxyEvent(
-            ProxyEventKind.Requested, RequestId: 2, ClientHost: "home-wsl",
+            ProxyEventKind.Requested, RequestId: 2, ClientHost: "workstation-2",
             ComparisonCode: "ABCD-EFGH", RemainingMs: 15000));
         sm.HandleEvent(new ProxyEvent(
-            ProxyEventKind.Failed, RequestId: 2, ClientHost: "home-wsl", Reason: "card exchange error"));
-        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Busy, ClientHost: "laptop"));
+            ProxyEventKind.Failed, RequestId: 2, ClientHost: "workstation-2", Reason: "card exchange error"));
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Busy, ClientHost: "workstation-3"));
 
         IReadOnlyList<string> lines = TrayStateMachine.FormatRecentActivity(
             sm.GetRecentActivity(), plusTwo, referenceTimeUtc: now);
 
-        Assert.Equal("00:05:10  Busy: refused concurrent request from laptop.", lines[0]);
-        Assert.Equal("00:05:10  Failed for home-wsl (card exchange error).", lines[1]);
-        Assert.Equal("00:05:10  Approval requested by home-wsl.", lines[2]);
-        Assert.Equal("2026-12-18 23:59:50  Approved for holzera.", lines[3]);
+        Assert.Equal("00:05:10  Busy: refused concurrent request from workstation-3.", lines[0]);
+        Assert.Equal("00:05:10  Failed for workstation-2 (card exchange error).", lines[1]);
+        Assert.Equal("00:05:10  Approval requested by workstation-2.", lines[2]);
+        Assert.Equal("2026-12-18 23:59:50  Approved for workstation-1.", lines[3]);
         Assert.DoesNotContain(lines, line => line.Contains("2345-6789", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.Contains("ABCD-EFGH", StringComparison.Ordinal));
 
