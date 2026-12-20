@@ -32,7 +32,7 @@ function Assert-Sha256([string]$Path, [string]$Expected) {
 . (Join-Path $PSScriptRoot 'tray_signature.ps1')
 if (-not $PSBoundParameters.ContainsKey('SignerThumbprint')) { $SignerThumbprint = $PylorosSignerThumbprint }
 
-$trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll')
+$trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe')
 $source = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/installer/Pyloros.Tray.iss'
 $iconSource = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/pyloros.ico'
 $compiler = (Get-Item -LiteralPath $Iscc).FullName
@@ -46,9 +46,9 @@ try {
     Assert-Sha256 $archive $TraySha256
 
     $requiredFiles = @(
-        'Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll',
+        'Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe',
         'Pyloros.Tray.deps.json', 'Pyloros.Tray.runtimeconfig.json',
-        'LICENSE', 'NOTICE', 'README.md', 'REVISION.txt'
+        'LICENSE', 'NOTICE', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt', 'README.md', 'REVISION.txt'
     )
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {

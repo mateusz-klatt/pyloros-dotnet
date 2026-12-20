@@ -1,0 +1,89 @@
+using Pyloros.Tray.Core;
+
+namespace Pyloros.Tray;
+
+internal sealed class AddClientDialog : Form
+{
+    private readonly TextBox _name;
+    private readonly TextBox _folder;
+    private readonly Button _add;
+
+    public AddClientDialog()
+    {
+        Text = "Add a Pyloros client";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(440, 218);
+
+        var nameLabel = new Label
+        {
+            Text = "Client &name, for example workstation-a:",
+            Location = new Point(16, 14),
+            Size = new Size(408, 20),
+        };
+        _name = new TextBox
+        {
+            Location = new Point(16, 36),
+            Size = new Size(408, 24),
+            MaxLength = ProxyConfigText.MaxClientNameLength,
+        };
+        var folderLabel = new Label
+        {
+            Text = "&Save the client files in:",
+            Location = new Point(16, 70),
+            Size = new Size(408, 20),
+        };
+        _folder = new TextBox
+        {
+            Location = new Point(16, 92),
+            Size = new Size(312, 24),
+            ReadOnly = true,
+            Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        };
+        var browse = new Button { Text = "&Browse...", Location = new Point(336, 90), Size = new Size(88, 28) };
+        browse.Click += (_, _) => Browse();
+        var note = new Label
+        {
+            Text = "Windows will ask for administrator rights. The files include a private key: "
+                + "move them to the client, then delete them here.",
+            Location = new Point(16, 128),
+            Size = new Size(408, 36),
+        };
+        _add = new Button
+        {
+            Text = "&Add client",
+            DialogResult = DialogResult.OK,
+            Enabled = false,
+            Location = new Point(224, 176),
+            Size = new Size(96, 30),
+        };
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            Location = new Point(328, 176),
+            Size = new Size(96, 30),
+        };
+        _name.TextChanged += (_, _) => UpdateAddButton();
+        AcceptButton = _add;
+        CancelButton = cancel;
+        Controls.AddRange([nameLabel, _name, folderLabel, _folder, browse, note, _add, cancel]);
+    }
+
+    public string ClientName => _name.Text.Trim();
+
+    public string Folder => _folder.Text;
+
+    private void Browse()
+    {
+        using var dialog = new FolderBrowserDialog { SelectedPath = _folder.Text };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            _folder.Text = dialog.SelectedPath;
+        UpdateAddButton();
+    }
+
+    private void UpdateAddButton() =>
+        _add.Enabled = ProxyConfigText.IsValidClientName(ClientName) && Folder.Length > 0;
+}

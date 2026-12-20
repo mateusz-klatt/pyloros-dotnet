@@ -43,7 +43,7 @@ $process = Start-Process -FilePath $setup -ArgumentList ($silent + '/SP-') -Pass
 if ($process.ExitCode -ne 0) { throw "The installer failed: $($process.ExitCode)" }
 
 $binaries = @(Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object { Test-PortableExecutable $_.FullName })
-$expected = @('Pyloros.Tray.Core.dll', 'Pyloros.Tray.dll', 'Pyloros.Tray.exe', 'pylorosctl.exe', 'unins000.exe')
+$expected = @('Pyloros.Tray.AddClient.exe', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.dll', 'Pyloros.Tray.exe', 'pylorosctl.exe', 'unins000.exe')
 $difference = Compare-Object $expected @($binaries.Name)
 if ($difference) { throw "Unexpected installed PE files: $($binaries.Name -join ', ')" }
 foreach ($binary in $binaries) {
@@ -51,7 +51,7 @@ foreach ($binary in $binaries) {
     Write-Output "Signed: $($binary.Name)"
 }
 
-foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt') {
     $file = Get-Item -LiteralPath (Join-Path $target $name)
     if ($file.Length -eq 0) { throw "The installed $name is empty." }
 }
