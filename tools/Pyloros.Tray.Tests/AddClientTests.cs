@@ -10,6 +10,32 @@ using Xunit;
 
 namespace Pyloros.Tray.Tests;
 
+public sealed class AddClientChannelTests
+{
+    [Fact]
+    public async Task TrayChecksTheCandidateChosenByTheIssuer()
+    {
+        using var pipe = new MemoryStream();
+        using var sent = new ClientFiles(Guid.NewGuid(), [1], [2], [3]);
+        await AddClientChannel.SendFilesAsync(pipe, sent, CancellationToken.None);
+        pipe.Position = 0;
+        using var received = await AddClientChannel.ReceiveFilesAsync(pipe, CancellationToken.None);
+        Assert.Equal(sent.CandidateId, received.CandidateId);
+        Assert.Equal(sent.Key, received.Key);
+    }
+
+    [Fact]
+    public async Task InvalidCandidateIdentifierIsRejectedBeforeReadingFiles()
+    {
+        using var pipe = new MemoryStream();
+        using var sent = new ClientFiles(Guid.NewGuid(), [1], [2], [3]);
+        await AddClientChannel.SendFilesAsync(pipe, sent, CancellationToken.None);
+        pipe.GetBuffer()[1] = 15; // Length of the first frame, one byte short of a GUID.
+        pipe.Position = 0;
+        await Assert.ThrowsAsync<IOException>(() => AddClientChannel.ReceiveFilesAsync(pipe, CancellationToken.None));
+    }
+}
+
 [SupportedOSPlatform("windows")]
 public sealed class AddClientTests : IDisposable
 {
@@ -22,7 +48,7 @@ public sealed class AddClientTests : IDisposable
     private readonly string _output;
     private readonly PylorosPaths _paths;
     private readonly PathTrust _trust = new(Me);
-    private bool _confirm = true;
+    private Func<string, bool> _confirm = _ => true;
 
     public AddClientTests()
     {
@@ -184,16 +210,78 @@ public sealed class AddClientTests : IDisposable
         AssertUnchanged(before);
     }
 
-    [Fact]
-    public async Task LeftoverCandidateIsReplacedByANewFile()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExistingFilesArePreservedWhetherTheTrayAcceptsOrRejects(bool accept)
     {
-        WriteProxyFiles();
-        File.WriteAllText(_paths.ConfigCandidate, "left over");
-        Allow(new FileInfo(_paths.ConfigCandidate), Users, FileSystemRights.Write);
-        using var ctl = new FakeCtl { OnCheck = _trust.RequireProtected };
-        await AddAsync(ctl, "host-b");
+        string before = WriteProxyFiles();
+        string existing = Path.Combine(_paths.DataDirectory, "proxy.conf.new");
+        File.WriteAllText(existing, "left over");
+        Allow(new FileInfo(existing), Users, FileSystemRights.Write);
+        string other = Directory.CreateDirectory(Path.Combine(_paths.CaDirectory, "issue-backup")).FullName;
+        File.WriteAllText(Path.Combine(other, "client.key"), "other key");
+        string? candidate = null;
+        using var ctl = new FakeCtl
+        {
+            ConfigIsValid = accept,
+            OnCheck = path =>
+            {
+                candidate = path;
+                Assert.Equal(_paths.DataDirectory, Path.GetDirectoryName(path));
+                Assert.Matches(@"^proxy\.conf\.[a-f0-9]{32}\.new$", Path.GetFileName(path));
+                _trust.RequireProtected(path);
+                Assert.True(ProxyConfigText.HasClient(File.ReadAllText(path), "host-b"));
+            },
+        };
+        if (accept)
+            await AddAsync(ctl, "host-b");
+        else
+            await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, "host-b"));
+        Assert.NotNull(candidate);
+        Assert.False(File.Exists(candidate));
         _trust.RequireProtected(_paths.Config);
-        Assert.DoesNotContain("left over", File.ReadAllText(_paths.Config), StringComparison.Ordinal);
+        Assert.Equal(accept ? $"{before}allow_client = {Fingerprint} host-b\n" : before, File.ReadAllText(_paths.Config));
+        Assert.Equal("left over", File.ReadAllText(existing));
+        Assert.Equal("other key", File.ReadAllText(Path.Combine(other, "client.key")));
+        Assert.Equal(other, Assert.Single(Directory.GetDirectories(_paths.CaDirectory)));
+    }
+
+    [Fact]
+    public async Task ExistingLockIsLeftIntact()
+    {
+        string before = WriteProxyFiles();
+        string existing = Path.Combine(_paths.CaDirectory, "add-client.lock");
+        File.WriteAllText(existing, "other request");
+        using var ctl = new FakeCtl();
+        await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, "host-b"));
+        Assert.False(ctl.Issued);
+        Assert.Equal("other request", File.ReadAllText(existing));
+        Assert.Equal(before, File.ReadAllText(_paths.Config));
+    }
+
+    [Fact]
+    public async Task EditDuringConfirmationStopsIssuance()
+    {
+        string edited = WriteProxyFiles().Replace("host-a", "host-c", StringComparison.Ordinal);
+        _confirm = _ =>
+        {
+            File.WriteAllText(_paths.Config, edited);
+            return true;
+        };
+        await AssertNotIssuedAsync("host-b", "proxy.conf changed");
+        AssertUnchanged(edited);
+    }
+
+    [Fact]
+    public async Task EditDuringTrayCheckIsNotOverwritten()
+    {
+        string edited = WriteProxyFiles().Replace("host-a", "host-c", StringComparison.Ordinal);
+        using var ctl = new FakeCtl { OnCheck = _ => File.WriteAllText(_paths.Config, edited) };
+        var error = await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, "host-b"));
+        Assert.Contains("proxy.conf changed", error.Message, StringComparison.Ordinal);
+        Assert.Equal(edited, File.ReadAllText(_paths.Config));
+        Assert.True(File.Exists(Path.Combine(_output, "pyloros-host-b", "client.key")));
         AssertNoLeftovers();
     }
 
@@ -216,20 +304,25 @@ public sealed class AddClientTests : IDisposable
         string folder = await AddAsync(ctl, "host-b");
         Assert.True(File.Exists(Path.Combine(folder, "client.key")));
         Assert.True(ProxyConfigText.HasClient(File.ReadAllText(_paths.Config), "host-b"));
-        Assert.Single(Directory.GetDirectories(_paths.CaDirectory));
+        string old = Assert.Single(Directory.GetDirectories(_paths.CaDirectory));
 
         ctl.Dispose();
         await AddAsync(new FakeCtl(), "host-c");
-        AssertNoLeftovers();
+        Assert.Equal(old, Assert.Single(Directory.GetDirectories(_paths.CaDirectory)));
+        Assert.Equal(Path.Combine(old, "client.key.open"), Assert.Single(Directory.GetFileSystemEntries(old)));
     }
 
     [Fact]
     public async Task NothingIsIssuedWhenTheAdministratorDeclines()
     {
         string before = WriteProxyFiles();
-        _confirm = false;
+        string other = Directory.CreateDirectory(Path.Combine(_paths.CaDirectory, $"issue-{Guid.NewGuid():N}")).FullName;
+        File.WriteAllText(Path.Combine(other, "client.key"), "other key");
+        _confirm = _ => false;
         await AssertNotIssuedAsync("host-b", "declined");
-        AssertUnchanged(before);
+        Assert.Equal("other key", File.ReadAllText(Path.Combine(other, "client.key")));
+        Assert.Equal(before, File.ReadAllText(_paths.Config));
+        Assert.Empty(Directory.GetFileSystemEntries(_output));
     }
 
     [Fact]
@@ -398,7 +491,7 @@ public sealed class AddClientTests : IDisposable
             await using var client = new NamedPipeClientStream(
                 ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(timeout.Token);
-            await new ClientIssuer(_paths, _install, ctl, _trust, _ => _confirm).RunAsync(name, client, timeout.Token);
+            await new ClientIssuer(_paths, _install, ctl, _trust, _confirm).RunAsync(name, client, timeout.Token);
         });
         try
         {
@@ -433,7 +526,7 @@ public sealed class AddClientTests : IDisposable
 
     private void AssertNoLeftovers()
     {
-        Assert.False(File.Exists(_paths.ConfigCandidate));
+        Assert.Empty(Directory.GetFiles(_paths.DataDirectory, "proxy.conf*.new"));
         Assert.Equal(
             ["ca.key", "ca.pem"],
             Directory.GetFileSystemEntries(_paths.CaDirectory).Select(path => Path.GetFileName(path)).Order());

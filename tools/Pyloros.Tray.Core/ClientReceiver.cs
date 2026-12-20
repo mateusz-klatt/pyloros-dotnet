@@ -15,7 +15,7 @@ public sealed class ClientReceiver(PylorosPaths paths, IPylorosCtl ctl)
     public async Task<string> ReceiveAsync(Stream channel, string name, string parent, CancellationToken token)
     {
         using ClientFiles files = await AddClientChannel.ReceiveFilesAsync(channel, token);
-        if (!await ctl.CheckConfigAsync(paths.ConfigCandidate, token))
+        if (!await ctl.CheckConfigAsync(paths.ConfigCandidate(files.CandidateId), token))
             throw new AddClientException("The proxy rejected the new configuration. Nothing was changed.");
 
         string directory = Path.Combine(parent, $"pyloros-{name}");
@@ -34,8 +34,9 @@ public sealed class ClientReceiver(PylorosPaths paths, IPylorosCtl ctl)
         }
         catch (Exception ex) when (keep && ex is AddClientException or IOException or OperationCanceledException)
         {
+            string reason = ex is AddClientException ? ex.Message : "Adding the client may have failed.";
             throw new AddClientException(
-                $"Adding the client may have failed. Check whether proxy.conf lists {name}. "
+                $"{reason} Check whether proxy.conf lists {name}. "
                 + $"If it does, the client files are in {directory}. If not, delete that folder and try again.", ex);
         }
         finally

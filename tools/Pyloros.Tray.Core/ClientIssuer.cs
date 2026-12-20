@@ -22,7 +22,7 @@ public sealed record PylorosPaths(string DataDirectory)
     public string Config => Path.Combine(DataDirectory, "proxy.conf");
 
     /// <summary>The new configuration, waiting for the tray to check it as the proxy's account.</summary>
-    public string ConfigCandidate => Path.Combine(DataDirectory, "proxy.conf.new");
+    public string ConfigCandidate(Guid id) => Path.Combine(DataDirectory, $"proxy.conf.{id:N}.new");
 
     public string CaDirectory => Path.Combine(DataDirectory, "ca");
     public string CaCertificate => Path.Combine(CaDirectory, "ca.pem");
@@ -70,28 +70,40 @@ public sealed class ClientIssuer(
         // Held until the end, so that two requests cannot overwrite each other's change.
         await using var exclusive = new FileStream(
             Path.Combine(paths.CaDirectory, "add-client.lock"),
-            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
 
-        string config = await File.ReadAllTextAsync(paths.Config, token);
+        byte[] original = await File.ReadAllBytesAsync(paths.Config, token);
+        using var reader = new StreamReader(new MemoryStream(original));
+        string config = reader.ReadToEnd();
         if (ProxyConfigText.HasClient(config, name))
             throw ProxyConfigText.DuplicateName(name);
         RequireSameCa(config);
-        foreach (string abandoned in Directory.GetDirectories(paths.CaDirectory, "issue-*"))
-            TryCleanUp(() => Directory.Delete(abandoned, recursive: true));
         if (!confirm(name))
             throw new AddClientException("The administrator declined. The client was not added.");
+        RequireUnchanged(original);
 
         string work = Path.Combine(paths.CaDirectory, $"issue-{Guid.NewGuid():N}");
+        string certificate = Path.Combine(work, "client.pem");
+        string key = Path.Combine(work, "client.key");
+        Guid id = Guid.NewGuid();
+        string candidate = paths.ConfigCandidate(id);
+        bool ownsCandidate = false;
+        if (Path.Exists(work))
+            throw new AddClientException("The temporary client directory already exists. Try again.");
         Directory.CreateDirectory(work);
         try
         {
-            string certificate = Path.Combine(work, "client.pem");
-            string key = Path.Combine(work, "client.key");
             string fingerprint = await ctl.IssueClientAsync(
                 paths.CaCertificate, paths.CaKey, name, certificate, key, token);
 
-            await WriteCandidateAsync(ProxyConfigText.AddClient(config, fingerprint, name), token);
-            using (var files = new ClientFiles(
+            string updated = ProxyConfigText.AddClient(config, fingerprint, name);
+            await using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                ownsCandidate = true;
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(updated), token);
+            }
+            trust.RequireProtected(candidate);
+            using (var files = new ClientFiles(id,
                 await File.ReadAllBytesAsync(paths.CaCertificate, token),
                 await File.ReadAllBytesAsync(certificate, token),
                 await File.ReadAllBytesAsync(key, token)))
@@ -100,30 +112,31 @@ public sealed class ClientIssuer(
             }
             await AddClientChannel.ReceiveAcceptAsync(channel, token);
 
-            // Keeps the permissions of the current file.
-            File.Replace(paths.ConfigCandidate, paths.Config, destinationBackupFileName: null);
+            // The helper lock does not cover editors. Block in-place writes through the final
+            // comparison, allowing the delete access File.Replace needs to preserve permissions.
+            using var guard = File.Open(paths.Config, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            RequireUnchanged(original);
+            File.Replace(candidate, paths.Config, destinationBackupFileName: null);
+            ownsCandidate = false;
         }
         finally
         {
             // The client may already be in proxy.conf, so a file that another program holds open
-            // must not turn this into a failure. Both paths stay closed to ordinary accounts.
-            TryCleanUp(() => Directory.Delete(work, recursive: true));
-            TryCleanUp(() => File.Delete(paths.ConfigCandidate));
+            // must not turn this into a failure. Never sweep previous requests or unrelated files.
+            TryCleanUp(() => File.Delete(key));
+            TryCleanUp(() => File.Delete(certificate));
+            TryCleanUp(() => Directory.Delete(work));
+            if (ownsCandidate)
+                TryCleanUp(() => File.Delete(candidate));
         }
         await AddClientChannel.SendDoneAsync(channel, token);
     }
 
-    // A file left from before the folder was restricted would keep its own permissions, and another
-    // account could change it after the check. So it is always a new file.
-    private async Task WriteCandidateAsync(string config, CancellationToken token)
+    private void RequireUnchanged(byte[] original)
     {
-        File.Delete(paths.ConfigCandidate);
-        await using (var stream = new FileStream(
-            paths.ConfigCandidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(config), token);
-        }
-        trust.RequireProtected(paths.ConfigCandidate);
+        trust.RequireProtected(paths.Config);
+        if (!File.ReadAllBytes(paths.Config).AsSpan().SequenceEqual(original))
+            throw new AddClientException("proxy.conf changed while adding the client. The changes were preserved.");
     }
 
     private static void TryCleanUp(Action delete)

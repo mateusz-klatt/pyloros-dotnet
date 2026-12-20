@@ -180,11 +180,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             string? folder = await AddClientHelper.AddAsync(dialog.ClientName, dialog.Folder);
             if (folder is null)
                 return;
-            await RestartAfterApprovalAsync();
+            bool ready = await RestartAfterApprovalAsync();
+            if (_disposed)
+                return;
+            string status = ready
+                ? "The proxy reloaded the configuration and is ready."
+                : "The proxy has not confirmed the new configuration. Check its status and restart it before using the client.";
             MessageBox.Show(
-                $"{dialog.ClientName} was added.\n\nIts files are in {folder}. "
+                $"{dialog.ClientName} was saved in proxy.conf. {status}\n\nIts files are in {folder}. "
                 + "Move them to the client over a channel you trust, then delete them here.",
-                "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "Pyloros", MessageBoxButtons.OK, ready ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
         catch (Exception ex)
         {
@@ -196,12 +201,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private async Task RestartAfterApprovalAsync()
+    private async Task<bool> RestartAfterApprovalAsync()
     {
         while (!_disposed && _supervisor.GetState().ActiveApproval is not null)
             await Task.Delay(250);
-        if (!_disposed && _supervisor.IsRunning)
-            await RestartProxyAsync();
+        if (_disposed || !_supervisor.IsRunning)
+            return false;
+
+        await RestartProxyAsync();
+        var timer = Stopwatch.StartNew();
+        while (!_disposed && _supervisor.GetState().Status == ProxyStatus.Starting
+               && timer.Elapsed < TimeSpan.FromSeconds(10))
+            await Task.Delay(100);
+        return !_disposed && _supervisor.IsRunning && _supervisor.GetState().Status == ProxyStatus.Running;
     }
 
     private void OpenConfigFolder()

@@ -129,8 +129,18 @@ over a channel you trust, then delete the folder. Until then, any program runnin
 under your account can read the key. The certificate is valid for 365 days. The
 tray restarts the proxy after any open request has ended.
 
-If the proxy rejects the new configuration, or the files cannot be saved,
-`proxy.conf` stays as it was.
+If the proxy rejects the proposed configuration or the client files cannot be
+saved, the helper leaves `proxy.conf` alone. It also checks for edits made
+during approval and before replacing the file. Wait for the operation to
+finish before editing the configuration in another program.
+
+The tray checks whether the restarted proxy reports that it is ready. If it
+cannot confirm the restart, the new entry and credentials are already saved.
+Keep the files and check the proxy status before using the client.
+
+After an interrupted operation, an administrator can inspect the `issue-<id>`
+directory under `ca` and the `proxy.conf.<id>.new` file in the data directory.
+The helper only cleans up files it created for the current request.
 
 ### Where the CA key lives
 

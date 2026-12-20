@@ -5,7 +5,7 @@ using System.Text;
 namespace Pyloros.Tray.Core;
 
 /// <summary>The files a new client needs.</summary>
-public sealed record ClientFiles(byte[] CaCertificate, byte[] Certificate, byte[] Key) : IDisposable
+public sealed record ClientFiles(Guid CandidateId, byte[] CaCertificate, byte[] Certificate, byte[] Key) : IDisposable
 {
     public void Dispose() => CryptographicOperations.ZeroMemory(Key);
 }
@@ -29,21 +29,30 @@ public static class AddClientChannel
         Accept,
         Done,
         Error,
+        CandidateId,
     }
 
     public static string PipeName(Guid id) => $"PylorosTray-AddClient-{id:N}";
 
     public static async Task SendFilesAsync(Stream stream, ClientFiles files, CancellationToken token)
     {
+        // Send an identifier, never a path for the tray to open.
+        await WriteAsync(stream, MessageType.CandidateId, files.CandidateId.ToByteArray(), token);
         await WriteAsync(stream, MessageType.CaCertificate, files.CaCertificate, token);
         await WriteAsync(stream, MessageType.Certificate, files.Certificate, token);
         await WriteAsync(stream, MessageType.Key, files.Key, token);
     }
 
-    public static async Task<ClientFiles> ReceiveFilesAsync(Stream stream, CancellationToken token) =>
-        new(await ReadAsync(stream, MessageType.CaCertificate, token),
+    public static async Task<ClientFiles> ReceiveFilesAsync(Stream stream, CancellationToken token)
+    {
+        byte[] id = await ReadAsync(stream, MessageType.CandidateId, token);
+        if (id.Length != 16)
+            throw new IOException("Invalid configuration identifier.");
+        return new ClientFiles(new Guid(id),
+            await ReadAsync(stream, MessageType.CaCertificate, token),
             await ReadAsync(stream, MessageType.Certificate, token),
             await ReadAsync(stream, MessageType.Key, token));
+    }
 
     public static Task SendAcceptAsync(Stream stream, CancellationToken token) =>
         WriteAsync(stream, MessageType.Accept, [], token);
