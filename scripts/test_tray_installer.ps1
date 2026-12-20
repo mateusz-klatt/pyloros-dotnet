@@ -56,6 +56,32 @@ foreach ($name in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'DOTNET-LICENSE
     if ($file.Length -eq 0) { throw "The installed $name is empty." }
 }
 
+$assertIcon = Join-Path $PSScriptRoot 'assert_tray_icon.ps1'
+$trayExe = Join-Path $target 'Pyloros.Tray.exe'
+& $assertIcon -Executable $setup
+& $assertIcon -Executable $trayExe
+& $assertIcon -Executable (Join-Path $target 'unins000.exe')
+
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Pyloros Tray.lnk'
+if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
+    throw "Start menu shortcut not found: $shortcutPath"
+}
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($shortcutPath)
+if ($shortcut.TargetPath -ine $trayExe) {
+    throw "Start menu shortcut points to '$($shortcut.TargetPath)', expected '$trayExe'."
+}
+if ($shortcut.IconLocation -ne ',0' -and $shortcut.IconLocation -ine "$trayExe,0") {
+    throw "Unexpected Start menu shortcut icon location: '$($shortcut.IconLocation)'."
+}
+
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9AC52A95-DA33-476D-8F8F-976E9D05508B}_is1'
+$displayIcon = (Get-ItemProperty -LiteralPath $uninstallKey -Name DisplayIcon).DisplayIcon
+if ($displayIcon -ine $trayExe) {
+    throw "Installed apps DisplayIcon is '$displayIcon', expected '$trayExe'."
+}
+Write-Output 'Verified Pyloros icon on installer, tray executable, uninstaller, Start menu shortcut, and Installed apps entry.'
+
 $process = Start-Process -FilePath (Join-Path $target 'unins000.exe') -ArgumentList $silent -PassThru -Wait
 if ($process.ExitCode -ne 0) { throw "The uninstaller failed: $($process.ExitCode)" }
 # The uninstaller deletes itself from a temporary copy shortly after it exits.

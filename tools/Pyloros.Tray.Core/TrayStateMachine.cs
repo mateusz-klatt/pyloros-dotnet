@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Pyloros.Tray.Core;
 
 public enum ProxyStatus
@@ -51,6 +53,30 @@ public sealed class TrayStateMachine
     public string? LastError => _lastError;
 
     public IReadOnlyList<ActivityEntry> GetRecentActivity() => [.. _history];
+
+    public static IReadOnlyList<string> FormatRecentActivity(
+        IReadOnlyList<ActivityEntry> entries,
+        TimeZoneInfo? timeZone = null,
+        DateTimeOffset? referenceTimeUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        if (entries.Count == 0)
+            return [];
+
+        TimeZoneInfo tz = timeZone ?? TimeZoneInfo.Local;
+        DateTime referenceDate = TimeZoneInfo.ConvertTime(
+            referenceTimeUtc ?? entries[^1].TimestampUtc, tz).Date;
+        var lines = new List<string>(entries.Count);
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            DateTimeOffset local = TimeZoneInfo.ConvertTime(entries[i].TimestampUtc, tz);
+            string stamp = local.Date == referenceDate
+                ? local.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                : local.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            lines.Add($"{stamp}  {entries[i].Summary}");
+        }
+        return lines;
+    }
 
     internal StateTransition GetState() => Snapshot(null);
 

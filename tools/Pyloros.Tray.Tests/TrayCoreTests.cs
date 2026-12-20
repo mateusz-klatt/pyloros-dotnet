@@ -117,6 +117,51 @@ public sealed class TrayCoreTests
     }
 
     [Fact]
+    public void RecentActivityFormatsNewestFirstWithTimesAndExcludesSecrets()
+    {
+        Assert.Empty(TrayStateMachine.FormatRecentActivity([]));
+
+        TimeZoneInfo plusTwo = TimeZoneInfo.CreateCustomTimeZone("TestPlus2", TimeSpan.FromHours(2), "Test+2", "Test+2");
+        DateTimeOffset now = new(2026, 12, 18, 21, 59, 50, TimeSpan.Zero); // 23:59:50 local on Dec 18
+        var sm = new TrayStateMachine(() => now);
+        sm.OnSessionUnlocked();
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+        sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 1, ClientHost: "workstation-1",
+            ComparisonCode: "2345-6789", RemainingMs: 15000));
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Approved, RequestId: 1, ClientHost: "workstation-1"));
+
+        now = new DateTimeOffset(2026, 12, 18, 22, 5, 10, TimeSpan.Zero); // 00:05:10 local on Dec 19
+        sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 2, ClientHost: "workstation-2",
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000));
+        sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Failed, RequestId: 2, ClientHost: "workstation-2", Reason: "card exchange error"));
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Busy, ClientHost: "workstation-3"));
+
+        IReadOnlyList<string> lines = TrayStateMachine.FormatRecentActivity(
+            sm.GetRecentActivity(), plusTwo, referenceTimeUtc: now);
+
+        Assert.Equal("00:05:10  Busy: refused concurrent request from workstation-3.", lines[0]);
+        Assert.Equal("00:05:10  Failed for workstation-2 (card exchange error).", lines[1]);
+        Assert.Equal("00:05:10  Approval requested by workstation-2.", lines[2]);
+        Assert.Equal("2026-12-18 23:59:50  Approved for workstation-1.", lines[3]);
+        Assert.DoesNotContain(lines, line => line.Contains("2345-6789", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("ABCD-EFGH", StringComparison.Ordinal));
+
+        // History stays bounded at MaxHistoryEntries.
+        for (ulong i = 3; i <= 30; i++)
+        {
+            now = now.AddSeconds(1);
+            sm.HandleEvent(new ProxyEvent(ProxyEventKind.Expired, RequestId: i, ClientHost: $"host-{i}"));
+        }
+        IReadOnlyList<string> bounded = TrayStateMachine.FormatRecentActivity(
+            sm.GetRecentActivity(), plusTwo, referenceTimeUtc: now);
+        Assert.Equal(TrayStateMachine.MaxHistoryEntries, bounded.Count);
+        Assert.Contains("Expired for host-30.", bounded[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AutostartValidatesPathsAndTogglesPerUserRunKey()
     {
         var store = new InMemoryRunKeyStore();
@@ -185,7 +230,7 @@ public sealed class TrayCoreTests
         supervisor.AcknowledgeDisplayed(prompt.ActiveApproval);
         StateTransition completed = await completedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Null(completed.ActiveApproval);
-        Assert.Contains(sm.GetRecentActivity(), entry => entry.Summary.StartsWith("Approved ", StringComparison.Ordinal));
+        Assert.Contains(supervisor.GetRecentActivity(), entry => entry.Summary.StartsWith("Approved ", StringComparison.Ordinal));
 
         await supervisor.StopAsync(TimeSpan.FromSeconds(5));
         Assert.False(supervisor.IsRunning);

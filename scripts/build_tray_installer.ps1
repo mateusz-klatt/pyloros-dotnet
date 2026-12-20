@@ -34,6 +34,7 @@ if (-not $PSBoundParameters.ContainsKey('SignerThumbprint')) { $SignerThumbprint
 
 $trayBinaries = @('Pyloros.Tray.exe', 'Pyloros.Tray.dll', 'Pyloros.Tray.Core.dll', 'Pyloros.Tray.AddClient.exe')
 $source = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/installer/Pyloros.Tray.iss'
+$iconSource = Join-Path $PSScriptRoot '../tools/Pyloros.Tray/pyloros.ico'
 $compiler = (Get-Item -LiteralPath $Iscc).FullName
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $work = [IO.Directory]::CreateTempSubdirectory('pyloros-tray-installer-')
@@ -68,7 +69,7 @@ try {
         throw 'Tray package revision does not match the requested release.'
     }
 
-    $definitions = @("-dPackageVersion=$Version")
+    $definitions = @("-dPackageVersion=$Version", '-dSetupIconPath=pyloros.ico')
     $nameSuffix = ''
     $uninstallerDirectory = Join-Path $work.FullName 'uninstaller'
     if ($Preview) {
@@ -101,6 +102,7 @@ try {
 
     $script = Join-Path $work.FullName 'Pyloros.Tray.iss'
     Copy-Item -LiteralPath $source -Destination $script
+    Copy-Item -LiteralPath $iconSource -Destination (Join-Path $work.FullName 'pyloros.ico')
     if ($PrepareSigning) {
         $compilerOutput = & $compiler @definitions $script 2>&1
         # Inno Setup always stops here with exit code 2 and asks for the signature.

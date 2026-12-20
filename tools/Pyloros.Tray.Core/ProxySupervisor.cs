@@ -102,6 +102,12 @@ public sealed class ProxySupervisor : IDisposable
             return _stateMachine.GetState();
     }
 
+    public IReadOnlyList<ActivityEntry> GetRecentActivity()
+    {
+        lock (_gate)
+            return _stateMachine.GetRecentActivity();
+    }
+
     public void RejectRequest(ActiveApproval request) => ApplyTransition(() =>
         ReferenceEquals(_stateMachine.ActiveApproval, request)
             ? _stateMachine.RejectRequest(request.RequestId)
