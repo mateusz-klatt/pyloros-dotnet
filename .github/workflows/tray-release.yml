@@ -172,6 +172,7 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP 'tray-package'
           ./scripts/stage_tray.ps1 -Revision $env:GITHUB_SHA -Version $env:TRAY_VERSION -OutputDirectory $package
           $digest, $fileName = (Get-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Raw).Trim() -split '\s+', 2
+          ./scripts/test_add_client.ps1 -TrayArchive (Join-Path $package $fileName) -PylorosCtl (Join-Path $env:RUNNER_TEMP 'proxy/pylorosctl.exe')
           $iscc = ./scripts/install_inno_setup.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'inno')
           $unsigned = Join-Path $env:RUNNER_TEMP 'unsigned'
           ./scripts/build_tray_installer.ps1 -PrepareSigning -Version $env:TRAY_VERSION `

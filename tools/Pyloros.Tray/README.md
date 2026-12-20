@@ -131,8 +131,10 @@ tray restarts the proxy after any open request has ended.
 
 If the proxy rejects the proposed configuration or the client files cannot be
 saved, the helper leaves `proxy.conf` alone. It also checks for edits made
-during approval and before replacing the file. Wait for the operation to
-finish before editing the configuration in another program.
+during approval and before replacing the file. The lock coordinates Add Client
+requests only. Another program can still rename a new file over `proxy.conf`
+between the final check and replacement. Wait for Add Client to finish before
+editing the configuration.
 
 The tray checks whether the restarted proxy reports that it is ready. If it
 cannot confirm the restart, the new entry and credentials are already saved.

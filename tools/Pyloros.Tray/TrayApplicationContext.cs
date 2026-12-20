@@ -147,7 +147,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private async Task RestartProxyAsync()
     {
         await _supervisor.StopAsync();
-        StartProxy();
+        if (!_disposed)
+            StartProxy();
     }
 
     private async Task ExitAsync()
@@ -193,11 +194,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!_disposed)
+                MessageBox.Show(ex.Message, "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
-            _addClientItem.Enabled = true;
+            if (!_disposed)
+                _addClientItem.Enabled = true;
         }
     }
 

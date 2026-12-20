@@ -261,6 +261,21 @@ public sealed class AddClientTests : IDisposable
     }
 
     [Fact]
+    public async Task ConfirmationDoesNotHoldTheIssuanceLock()
+    {
+        WriteProxyFiles();
+        bool? held = null;
+        _confirm = _ =>
+        {
+            held = File.Exists(Path.Combine(_paths.CaDirectory, "add-client.lock"));
+            return true;
+        };
+        using var ctl = new FakeCtl();
+        await AddAsync(ctl, "host-b");
+        Assert.False(held);
+    }
+
+    [Fact]
     public async Task EditDuringConfirmationStopsIssuance()
     {
         string edited = WriteProxyFiles().Replace("host-a", "host-c", StringComparison.Ordinal);
@@ -273,11 +288,26 @@ public sealed class AddClientTests : IDisposable
         AssertUnchanged(edited);
     }
 
-    [Fact]
-    public async Task EditDuringTrayCheckIsNotOverwritten()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditDuringTrayCheckIsNotOverwritten(bool replace)
     {
         string edited = WriteProxyFiles().Replace("host-a", "host-c", StringComparison.Ordinal);
-        using var ctl = new FakeCtl { OnCheck = _ => File.WriteAllText(_paths.Config, edited) };
+        using var ctl = new FakeCtl
+        {
+            OnCheck = _ =>
+            {
+                if (replace)
+                {
+                    string saved = _paths.Config + ".edit";
+                    File.WriteAllText(saved, edited);
+                    File.Replace(saved, _paths.Config, destinationBackupFileName: null);
+                }
+                else
+                    File.WriteAllText(_paths.Config, edited);
+            },
+        };
         var error = await Assert.ThrowsAsync<AddClientException>(() => AddAsync(ctl, "host-b"));
         Assert.Contains("proxy.conf changed", error.Message, StringComparison.Ordinal);
         Assert.Equal(edited, File.ReadAllText(_paths.Config));

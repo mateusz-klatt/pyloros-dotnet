@@ -59,18 +59,7 @@ public sealed class ClientIssuer(
         if (!ProxyConfigText.IsValidClientName(name))
             throw new AddClientException("The client name is not valid.");
 
-        trust.RequireProtected(installDirectory);
-        trust.RequireProtected(Path.Combine(installDirectory, "pylorosctl.exe"));
-        trust.RequireProtected(paths.DataDirectory);
-        trust.RequireProtected(paths.Config);
-        trust.RequirePrivate(paths.CaDirectory);
-        trust.RequirePrivate(paths.CaKey);
-        trust.RequireProtected(paths.CaCertificate);
-
-        // Held until the end, so that two requests cannot overwrite each other's change.
-        await using var exclusive = new FileStream(
-            Path.Combine(paths.CaDirectory, "add-client.lock"),
-            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        CheckPaths();
 
         byte[] original = await File.ReadAllBytesAsync(paths.Config, token);
         using var reader = new StreamReader(new MemoryStream(original));
@@ -80,7 +69,18 @@ public sealed class ClientIssuer(
         RequireSameCa(config);
         if (!confirm(name))
             throw new AddClientException("The administrator declined. The client was not added.");
+        token.ThrowIfCancellationRequested();
+
+        // Waiting for an administrator must not block other requests. Recheck all paths
+        // after the prompt and compare the snapshot under the lock before issuing.
+        CheckPaths();
+        // Held until the end, so that two requests cannot overwrite each other's change.
+        await using var exclusive = new FileStream(
+            Path.Combine(paths.CaDirectory, "add-client.lock"),
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+
         RequireUnchanged(original);
+        RequireSameCa(config);
 
         string work = Path.Combine(paths.CaDirectory, $"issue-{Guid.NewGuid():N}");
         string certificate = Path.Combine(work, "client.pem");
@@ -130,6 +130,17 @@ public sealed class ClientIssuer(
                 TryCleanUp(() => File.Delete(candidate));
         }
         await AddClientChannel.SendDoneAsync(channel, token);
+    }
+
+    private void CheckPaths()
+    {
+        trust.RequireProtected(installDirectory);
+        trust.RequireProtected(Path.Combine(installDirectory, "pylorosctl.exe"));
+        trust.RequireProtected(paths.DataDirectory);
+        trust.RequireProtected(paths.Config);
+        trust.RequirePrivate(paths.CaDirectory);
+        trust.RequirePrivate(paths.CaKey);
+        trust.RequireProtected(paths.CaCertificate);
     }
 
     private void RequireUnchanged(byte[] original)
