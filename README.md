@@ -1,6 +1,6 @@
 # Pyloros .NET
 
-Use version 1.3.1 with libpyloros 1.3.0. CI tests the binding with a C fixture on
+Use version 1.3.2 with libpyloros 1.3.2. CI tests the binding with a C fixture on
 Linux and macOS (x64 and ARM64) and Windows x64, and with the real library on
 Linux x64. The NuGet package has no native library: download it from the
 [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases).
