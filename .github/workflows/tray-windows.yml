@@ -56,16 +56,16 @@ jobs:
           $shortRevision = $env:REVISION.Substring(0, 12)
           "name=pyloros-tray-win-x64-$shortRevision" >> $env:GITHUB_OUTPUT
 
-      - name: Add a client with the packaged helper and pylorosctl 1.3.0
+      - name: Add a client with the packaged helper and pylorosctl 1.3.2
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          ARCHIVE_SHA256: b611137a92d05766165f3f8a53facc456525f80a6b751b41be982f386cdb876b
+          ARCHIVE_SHA256: a974eb65097511a998bf1f64aa514fb2d10b57e7280a6f48f5f0294bc622646c
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'pylorosctl'
-          gh release download v1.3.0 --repo mateusz-klatt/pyloros --pattern pyloros_1.3.0_windows_amd64.zip --dir $work
+          gh release download v1.3.2 --repo mateusz-klatt/pyloros --pattern pyloros_1.3.2_windows_amd64.zip --dir $work
           if ($LASTEXITCODE -ne 0) { throw 'Could not download pylorosctl.' }
-          $archive = Join-Path $work 'pyloros_1.3.0_windows_amd64.zip'
+          $archive = Join-Path $work 'pyloros_1.3.2_windows_amd64.zip'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:ARCHIVE_SHA256) {
             throw 'The pylorosctl archive does not match the pinned SHA-256.'
           }
