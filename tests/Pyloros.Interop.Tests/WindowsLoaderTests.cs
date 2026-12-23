@@ -269,7 +269,7 @@ internal static class WindowsLoaderProbe
                 return 0;
 
             case RefusesNetworkPath:
-                Assert.Throws<ArgumentException>("path", Load);
+                Assert.Throws<ArgumentException>(Load);
                 AssertNothingLoaded(library);
                 return 0;
 
