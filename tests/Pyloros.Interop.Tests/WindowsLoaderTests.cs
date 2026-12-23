@@ -18,12 +18,12 @@ public sealed class WindowsLoaderTests
     [ElevatedWindowsFact]
     public async Task LibraryUnderProgramFilesLoadsWithInheritedPermissions()
     {
-        using var copy = new LibraryCopy(Environment.SpecialFolder.ProgramFiles);
+        using var copy = new LibraryCopy(place: Environment.SpecialFolder.ProgramFiles);
         Assert.False(new DirectoryInfo(copy.Above).GetAccessControl().AreAccessRulesProtected);
         Assert.False(new DirectoryInfo(copy.Folder).GetAccessControl().AreAccessRulesProtected);
         Assert.False(new FileInfo(copy.Library).GetAccessControl().AreAccessRulesProtected);
 
-        await Probe(WindowsLoaderProbe.Loads, copy.Library);
+        await Probe(WindowsLoaderProbe.Loads, copy);
     }
 
     [WindowsFact]
@@ -31,19 +31,35 @@ public sealed class WindowsLoaderTests
     {
         using var copy = new LibraryCopy();
 
-        await Probe(WindowsLoaderProbe.KeepsFileOpen, copy.Library);
+        await Probe(WindowsLoaderProbe.KeepsFileOpen, copy);
+    }
+
+    [WindowsFact]
+    public async Task LibraryCannotBeChangedWhileItIsBeingLoaded()
+    {
+        // This library tries the changes in its DllMain. The renames work when Windows alone loads it.
+        using var copy = new LibraryCopy("pyloros_during_load.dll");
+        await Probe(WindowsLoaderProbe.OrdinaryLoadAllowsRenames, copy);
+
+        // It also tries to delete itself, so start again with a complete file.
+        File.Copy(copy.Original, copy.Library, overwrite: true);
+        await Probe(WindowsLoaderProbe.PreventsChangesDuringLoad, copy);
     }
 
     [WindowsFact]
     public async Task FileMappedForWritingIsRefused()
     {
         using var copy = new LibraryCopy();
-        await Probe(WindowsLoaderProbe.Loads, copy.Library);
+        await Probe(WindowsLoaderProbe.Loads, copy);
 
         using (MemoryMappedViewAccessor view = MapForWriting(copy.Library))
         {
+            // Only the mapping is left. An open handle would prevent the rename, see MapForWriting.
+            File.Move(copy.Library, copy.Library + ".moved");
+            File.Move(copy.Library + ".moved", copy.Library);
+
             // Change one byte through the mapping, see it in the file, and put it back.
-            byte[] original = File.ReadAllBytes(LibraryCopy.Original);
+            byte[] original = File.ReadAllBytes(copy.Original);
             long last = original.Length - 1;
             byte changed = (byte)~original[last];
             view.Write(last, changed);
@@ -51,10 +67,10 @@ public sealed class WindowsLoaderTests
             view.Write(last, original[last]);
             Assert.Equal(original, ReadShared(copy.Library));
 
-            await Probe(WindowsLoaderProbe.RefusesOpenWriter, copy.Library);
+            await Probe(WindowsLoaderProbe.RefusesOpenWriter, copy);
         }
 
-        await Probe(WindowsLoaderProbe.Loads, copy.Library);
+        await Probe(WindowsLoaderProbe.Loads, copy);
     }
 
     [ElevatedWindowsFact]
@@ -64,14 +80,14 @@ public sealed class WindowsLoaderTests
         string link = Path.Combine(copy.Above, "link");
         string linkedLibrary = Path.Combine(link, "pyloros.dll");
         Directory.CreateSymbolicLink(link, copy.Folder);
-        await Probe(WindowsLoaderProbe.Loads, linkedLibrary);
+        await Probe(WindowsLoaderProbe.Loads, copy, linkedLibrary);
 
         // The same directory, now through the administrative share of this computer.
         Directory.Delete(link);
         Directory.CreateSymbolicLink(link, $@"\\localhost\{copy.Folder[0]}$\{copy.Folder[3..]}");
-        Assert.Equal(File.ReadAllBytes(LibraryCopy.Original), File.ReadAllBytes(linkedLibrary));
+        Assert.Equal(File.ReadAllBytes(copy.Original), File.ReadAllBytes(linkedLibrary));
 
-        await Probe(WindowsLoaderProbe.RefusesNetworkPath, linkedLibrary);
+        await Probe(WindowsLoaderProbe.RefusesNetworkPath, copy, linkedLibrary);
     }
 
     [WindowsFact]
@@ -82,7 +98,7 @@ public sealed class WindowsLoaderTests
         Directory.CreateDirectory(Path.GetDirectoryName(other)!);
         File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), other);
 
-        await Probe(WindowsLoaderProbe.IgnoresOtherModule, copy.Library);
+        await Probe(WindowsLoaderProbe.IgnoresOtherModule, copy);
     }
 
     // The letters are those of icacls.
@@ -104,11 +120,11 @@ public sealed class WindowsLoaderTests
     public async Task OneForbiddenPermissionForAnotherAccountIsRefused(string target, string permission)
     {
         using var copy = new LibraryCopy();
-        await Probe(WindowsLoaderProbe.Loads, copy.Library);
+        await Probe(WindowsLoaderProbe.Loads, copy);
 
         copy.GrantEveryone(target, permission);
 
-        await Probe(WindowsLoaderProbe.RefusesPermission, copy.Library);
+        await Probe(WindowsLoaderProbe.RefusesPermission, copy);
     }
 
     [WindowsTheory]
@@ -124,13 +140,13 @@ public sealed class WindowsLoaderTests
 
         copy.GrantEveryone(target, permission);
 
-        await Probe(WindowsLoaderProbe.Loads, copy.Library);
+        await Probe(WindowsLoaderProbe.Loads, copy);
     }
 
-    private static Task Probe(string scenario, string library) =>
-        LoaderProcessTests.RunProbe(scenario, library, LibraryCopy.Original);
+    private static Task Probe(string scenario, LibraryCopy copy, string? library = null) =>
+        LoaderProcessTests.RunProbe(scenario, library ?? copy.Library, copy.Original);
 
-    // Only the mapped view is left when this returns. The file and the mapping object are closed.
+    // Only the mapped view stays open when this returns. The file is opened without FileShare.Delete.
     private static MemoryMappedViewAccessor MapForWriting(string path)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
@@ -150,8 +166,12 @@ public sealed class WindowsLoaderTests
     /// <summary>A copy of the test library in <c>lib\pyloros.dll</c> under a new directory.</summary>
     private sealed class LibraryCopy : IDisposable
     {
-        internal LibraryCopy(Environment.SpecialFolder place = Environment.SpecialFolder.LocalApplicationData)
+        internal LibraryCopy(string fixture = "pyloros.dll",
+            Environment.SpecialFolder place = Environment.SpecialFolder.LocalApplicationData)
         {
+            string fixtures = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
+                ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory.");
+            Original = Path.GetFullPath(Path.Combine(fixtures, fixture));
             Above = Path.Combine(Environment.GetFolderPath(place), $"PylorosLoaderRules-{Guid.NewGuid():N}");
             Folder = Path.Combine(Above, "lib");
             Library = Path.Combine(Folder, "pyloros.dll");
@@ -159,10 +179,7 @@ public sealed class WindowsLoaderTests
             File.Copy(Original, Library);
         }
 
-        internal static string Original => Path.GetFullPath(Path.Combine(
-            Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
-                ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory."),
-            "pyloros.dll"));
+        internal string Original { get; }
 
         internal string Above { get; }
 
@@ -193,6 +210,8 @@ internal static class WindowsLoaderProbe
     internal const string Prefix = "windows-";
     internal const string Loads = Prefix + "loads";
     internal const string KeepsFileOpen = Prefix + "keeps-file-open";
+    internal const string OrdinaryLoadAllowsRenames = Prefix + "ordinary-load-allows-renames";
+    internal const string PreventsChangesDuringLoad = Prefix + "prevents-changes-during-load";
     internal const string IgnoresOtherModule = Prefix + "ignores-other-module";
     internal const string RefusesPermission = Prefix + "refuses-permission";
     internal const string RefusesNetworkPath = Prefix + "refuses-network-path";
@@ -218,6 +237,17 @@ internal static class WindowsLoaderProbe
 
             case KeepsFileOpen:
                 ChangeBeforeAndAfter(Load, library, content);
+                UseLibrary(library);
+                return 0;
+
+            case OrdinaryLoadAllowsRenames:
+                NativeLibrary.Load(library);
+                Assert.Equal([0, 0, 0], ErrorsDuringLoad(library)[1..4]);
+                return 0;
+
+            case PreventsChangesDuringLoad:
+                Load();
+                Assert.Equal(Enumerable.Repeat(SharingViolation, 5), ErrorsDuringLoad(library));
                 UseLibrary(library);
                 return 0;
 
@@ -279,6 +309,15 @@ internal static class WindowsLoaderProbe
         AssertFails(SharingViolation, Rename);
         AssertFails(SharingViolation, Delete);
         AssertFails(AccessDenied, RenameFolder);
+    }
+
+    // In this order: write, rename, rename the directory, rename the directory above it, delete.
+    private static int[] ErrorsDuringLoad(string library)
+    {
+        nint module = WindowsLoaderInterop.FindLoadedModule(library);
+        var errors = new int[5];
+        Marshal.Copy(NativeLibrary.GetExport(module, "pyloros_test_errors_during_load"), errors, 0, errors.Length);
+        return errors;
     }
 
     private static void AssertFails(int windowsError, Action action)
