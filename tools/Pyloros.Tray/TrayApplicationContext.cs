@@ -299,6 +299,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             : transition.Status == ProxyStatus.Running ? _runningIcon : _stoppedIcon;
 
         SyncApprovalDialog(transition.ActiveApproval);
+        if (transition.WaitsForAnotherTap)
+            _approvalDialog?.AskForAnotherTap();
     }
 
     private void UpdateMenuEnabled(bool isRunning)

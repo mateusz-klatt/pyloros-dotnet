@@ -39,6 +39,13 @@ public sealed class TrayCoreTests
         Assert.Equal("0x80100016", lifted.PcscStatus);
 
         Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"tap_again","id":7,"client":"holzera","remaining_ms":0,"reason":"card removed during exchange","pcsc":"0x80100016"}""",
+            out ProxyEvent? again));
+        Assert.Equal(
+            new ProxyEvent(ProxyEventKind.TapAgain, 7, "holzera", Reason: "card removed during exchange", PcscStatus: "0x80100016"),
+            again);
+
+        Assert.True(TrayProtocol.TryParseEvent(
             """{"type":"busy","client":"other-host"}""", out ProxyEvent? busy));
         Assert.Equal(ProxyEventKind.Busy, busy!.Kind);
 
@@ -55,6 +62,8 @@ public sealed class TrayCoreTests
             """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000}""",
             """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0}""",
             """{"type":"busy","client":"\ud800"}""",
+            """{"type":"tap_again","client":"holzera"}""",
+            """{"type":"tap_again","id":1,"client":"holzera","reason":""}""",
             """{"type":"failed","id":1,"client":"holzera","reason":7}""",
             """{"type":"failed","id":1,"client":"holzera","reason":"card reset","pcsc":2148532246}""",
             """{"type":"failed","id":1,"client":"holzera","reason":"card reset","pcsc":"0x80100016\n"}""",
@@ -125,6 +134,42 @@ public sealed class TrayCoreTests
         Assert.DoesNotContain(history, e => e.Summary.Contains("2345-6789", StringComparison.Ordinal));
         Assert.DoesNotContain(history, e => e.Summary.Contains("9876-5432", StringComparison.Ordinal));
         Assert.DoesNotContain(history, e => e.Summary.Contains("ABCD-EFGH", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnotherTapKeepsTheRequestAndItsDialog()
+    {
+        var sm = new TrayStateMachine();
+        sm.MarkStarting();
+        sm.OnSessionUnlocked();
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+        var again = new ProxyEvent(
+            ProxyEventKind.TapAgain, RequestId: 5, ClientHost: "holzera",
+            Reason: "card removed during exchange", PcscStatus: "0x80100016");
+        var requested = new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 5, ClientHost: "holzera",
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000);
+
+        // Nothing waits yet, so there is no request to tap for.
+        Assert.False(sm.HandleEvent(again).WaitsForAnotherTap);
+        ActiveApproval approval = sm.HandleEvent(requested).ActiveApproval!;
+        Assert.False(sm.HandleEvent(again with { RequestId = 6 }).WaitsForAnotherTap);
+
+        StateTransition waiting = sm.HandleEvent(again);
+        Assert.True(waiting.WaitsForAnotherTap);
+        Assert.Same(approval, waiting.ActiveApproval);
+        Assert.Null(waiting.OutgoingCommand);
+        Assert.Equal(
+            "Waiting for another tap for holzera (card removed during exchange, PC/SC 0x80100016).",
+            sm.GetRecentActivity()[^1].Summary);
+
+        // The dialog can still reject the request.
+        Assert.Equal(TrayCommand.Reject(5), sm.RejectRequest(5).OutgoingCommand);
+
+        // The next request starts without the hint. A restarted proxy can use the same number again.
+        StateTransition next = sm.HandleEvent(requested);
+        Assert.NotNull(next.ActiveApproval);
+        Assert.False(next.WaitsForAnotherTap);
     }
 
     [Fact]
