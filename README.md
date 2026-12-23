@@ -1,95 +1,86 @@
-# Pyloros .NET
+# Pyloros for .NET
 
-Use version 1.3.2 with libpyloros 1.3.2. CI tests the binding with a C fixture on
-Linux and macOS (x64 and ARM64) and Windows x64, and with the real library on
-Linux x64. The NuGet package has no native library: download it from the
-[Pyloros release](https://github.com/mateusz-klatt/pyloros/releases).
+Ask a person for a tap on an NFC reader from your .NET program, and get a checked
+answer. Your program shows a comparison code. The person makes sure that the reader
+shows the same code, and taps a PIV or EMV token. The library then checks the
+signature of the token with the public key that you keep for the account.
 
-The test suite exercises the .NET 10 interop code with a C fixture and xUnit. The
-fixture implements the frozen `pyloros.h` from `90c0c4c`. Its SHA-256 is
-`3658113f89737a6a729fed95d00d111c83b8eeab5e18026baea500ad1dc61c4e`.
+The package is a binding for `libpyloros`, the C library of
+[Pyloros](https://github.com/mateusz-klatt/pyloros). It needs .NET 10 and works with
+Native AOT.
 
-On Linux or macOS, with .NET 10 and CMake installed:
+## What you need
 
-```sh
-cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
-cmake --build build/native --config Release
-export PYLOROS_TEST_NATIVE_DIR="$PWD/build/native"
-mkdir -p TestResults
-results_dir=$(mktemp -d "$PWD/TestResults/run.XXXXXX")
-dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj \
-  -c Release --filter 'Category=Mock' --logger trx --results-directory "$results_dir" \
-  --settings tests/Pyloros.Interop.Tests/coverage.runsettings \
-  --collect "XPlat Code Coverage"
-```
+- **The native library.** It is not in this package. Download the archive for your
+  system from the [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases)
+  with the same version as this package. Check it with the signed `checksums.txt` of the
+  release.
+- **A reader.** `pylorosctl serve-proxy` runs on the computer with the NFC reader. Your
+  host needs a `remote.conf` and a client certificate. The
+  [Pyloros README](https://github.com/mateusz-klatt/pyloros#readme) shows both.
+- **The public key of each account** as PEM. `pylorosctl piv export-key` reads it from a
+  PIV token.
 
-On Windows, configure the fixture with `cmake -S native -B build/native -A x64`,
-build it with `cmake --build build/native --config Release`, and set
-`PYLOROS_TEST_NATIVE_DIR` to the absolute path of `build/native/Release`.
+| System | Archive | Library in it |
+| --- | --- | --- |
+| Linux, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
+| macOS, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
+| Windows, x64 | `libpyloros_<version>_windows_amd64` | `pyloros.dll` |
 
-The Windows x64 CI job also publishes and runs a Native AOT executable against
-the fixture. To repeat that check in PowerShell with the C++ build tools installed,
-run these commands after building the fixture.
+The automatic tests run on all five systems. They use the real library on Linux x64, and a
+small stand-in for it on the others.
 
-```powershell
-dotnet publish tests/aot-smoke/Pyloros.AotSmoke.csproj -c Release -r win-x64 -o build/aot-smoke
-if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed" }
-./build/aot-smoke/Pyloros.AotSmoke.exe "$env:PYLOROS_TEST_NATIVE_DIR/pyloros.dll"
-if ($LASTEXITCODE -ne 0) { throw "Native AOT smoke test failed" }
-```
-
-The executable checks the ABI, prompt acknowledgement, early responses and
-handle lifetimes. It uses synthetic data and is excluded from NuGet packages.
-
-The `Mock` tests cover struct sizes and offsets, ABI rejection, and the native
-call sequence with 64-bit identifiers and `SafeHandle` disposal. A verified
-result requires an acknowledgement that this binding saw succeed after the
-application displayed the prompt. The binding treats an earlier response as
-`EarlyResponse` by default. An explicit opt-in permits that response after a
-successful acknowledgement.
-
-The workflow retains TRX, OpenCover, and Cobertura files for the five
-target RIDs for three days. A separate `sonar` check rebuilds and tests the same
-commit on Linux x64 for `master` pushes and same-repository pull requests in
-`mateusz-klatt/pyloros-dotnet`. It submits OpenCover data, waits for the quality
-gate, and checks for unresolved findings and hotspots awaiting review. The
-interop jobs also run on fork pull requests. The `sonar` check fails before
-checkout on forks or if its analysis token is missing. A maintainer can review
-the contributed revision and submit it from a repository branch to run Sonar.
-Configure the SonarCloud project for CI-based analysis before enabling the
-workflow.
-
-OpenCover results from a single platform help diagnose gaps in platform-specific
-code. The coverage job combines Linux x64 and Windows x64 reports from
-the same workflow run. A point covered on either system counts once. The
-reports must describe the same managed module and the same sequence and
-branch points. The job checks the combined report against the baseline of
-93/95 sequence points and 8/10 branches. Sonar verifies and imports that
-same report. To reproduce the check from the repository root on Linux,
-download the two interop artifacts for the checked-out revision and run
-the following commands with a fresh results directory.
+## Quick start
 
 ```sh
-python3 scripts/merge_coverage.py linux/*/coverage.opencover.xml \
-  windows/*/coverage.opencover.xml combined/merged/coverage.opencover.xml
-python3 scripts/check_coverage.py combined
+dotnet add package Pyloros
 ```
 
-The `RealLibrary` test checks loading and ABI compatibility against a production
-build of libpyloros. Set `PYLOROS_REAL_NATIVE_LIBRARY` to the absolute path of
-that binary and select the test with `--filter 'Category=RealLibrary'`. The test
-skips when the variable is unset.
+```csharp
+using Pyloros;
 
-Before publishing the SDK, verify library digests and trusted installation
-directories as part of the production loader contract. Install the actual NuGet
-package in a clean consumer on each target RID and run both JIT and Native AOT.
-Raise the coverage floor as the binding replaces this fixture consumer.
+// The SHA-256 of the library file, not of the archive.
+byte[] digest = Convert.FromHexString("<64 hexadecimal digits>");
+PylorosNativeLibrary.Load("/opt/example/libpyloros.so", digest);
 
-## Releasing
+using var client = PylorosClient.FromConfig("/etc/example/remote.conf");
+byte[] publicKey = File.ReadAllBytes("/etc/example/alice.pem");
+var request = new AuthenticationRequest("alice", [new AccountKey(Profile.PivP256, publicKey)]);
 
-Opt-in NuGet packaging (`dotnet pack src/Pyloros/Pyloros.csproj -c Release -p:IsPackable=true`)
-is verified on every Linux CI run via `scripts/verify_nuget_package.py`, and
-manual NuGet.org releases use `.github/workflows/release.yml`
-(`environment: nuget-org`, default `dry_run=true`). See
-[docs/releasing.md](docs/releasing.md) for the one-time NuGet.org setup and
-release checklist.
+AuthenticationResult result = await client.AuthenticateAsync(request, (prompt, cancellationToken) =>
+{
+    Console.WriteLine($"Tap your token only if the reader shows {prompt.ComparisonCode}.");
+    return ValueTask.CompletedTask;
+});
+
+Console.WriteLine(result.IsVerified ? "Verified" : $"Not verified: {result.Status}");
+```
+
+- **Keep the digest in your program** or in its signed configuration. Take it once from
+  the library in the archive that you checked. A program that calculates it from the
+  installed file at every start checks nothing.
+- **Show the code before the callback returns.** A signature that arrives earlier does
+  not count, and the status is `EarlyResponse`.
+- **Every status except `Verified` means no.** `Rejected`, `Timeout` and `Busy` are
+  normal answers from the reader. `Unreachable` and `TlsError` point to the network or
+  the certificates.
+- **A wrong call or configuration throws**, for example `PylorosException`. If it comes
+  from `FromConfig`, `pylorosctl doctor --remote-config /etc/example/remote.conf` names
+  the reason.
+- **EMV tokens need more:** a password check, a lockout that counts failed taps, and
+  `Profile.MastercardCda` or `Profile.VisaFdda` in `allowedProfiles`. The reasons are in
+  [SECURITY.md](https://github.com/mateusz-klatt/pyloros/blob/master/SECURITY.md).
+
+The [demo](https://github.com/mateusz-klatt/pyloros-dotnet/tree/master/examples/RemoteAuthDemo)
+is a complete console program. With `--demo` it needs no reader.
+
+## More
+
+- [How the native library is loaded](https://github.com/mateusz-klatt/pyloros-dotnet/blob/master/docs/native-loader.md):
+  the checks, and what is up to you on Linux and macOS
+- [Pyloros.Tray](https://github.com/mateusz-klatt/pyloros-dotnet/tree/master/tools/Pyloros.Tray):
+  approve requests on a Windows computer with a reader
+- [Tests and coverage](https://github.com/mateusz-klatt/pyloros-dotnet/blob/master/docs/development.md)
+- [Releases](https://github.com/mateusz-klatt/pyloros-dotnet/blob/master/docs/releasing.md)
+
+The license is Apache-2.0.
