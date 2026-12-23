@@ -13,8 +13,8 @@ Native AOT.
 
 - **The native library.** It is not in this package. Download the archive for your
   system from the [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases)
-  with the same version as this package, now 1.3.2. Check it with the signed
-  `checksums.txt` of the release.
+  with the same version as this package. Check it with the signed `checksums.txt` of the
+  release.
 - **A reader.** `pylorosctl serve-proxy` runs on the computer with the NFC reader. Your
   host needs a `remote.conf` and a client certificate. The
   [Pyloros README](https://github.com/mateusz-klatt/pyloros#readme) shows both.
@@ -23,9 +23,9 @@ Native AOT.
 
 | System | Archive | Library in it |
 | --- | --- | --- |
-| Linux, x64 or ARM64 | `libpyloros_1.3.2_linux_amd64` or `_arm64` | `libpyloros.so` |
-| macOS, x64 or ARM64 | `libpyloros_1.3.2_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
-| Windows, x64 | `libpyloros_1.3.2_windows_amd64` | `pyloros.dll` |
+| Linux, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
+| macOS, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
+| Windows, x64 | `libpyloros_<version>_windows_amd64` | `pyloros.dll` |
 
 The automatic tests run on all five systems. They use the real library on Linux x64, and a
 small stand-in for it on the others.
