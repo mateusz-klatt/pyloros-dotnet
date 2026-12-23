@@ -41,8 +41,10 @@ public sealed class WindowsLoaderTests
         using var copy = new LibraryCopy("pyloros_during_load.dll");
         await Probe(WindowsLoaderProbe.OrdinaryLoadAllowsRenames, copy);
 
-        // It also tries to delete itself, so start again with a complete file.
-        File.Copy(copy.Original, copy.Library, overwrite: true);
+        // While no process has it loaded, the file can also be written and deleted.
+        File.WriteAllBytes(copy.Library, File.ReadAllBytes(copy.Original));
+        File.Delete(copy.Library);
+        File.Copy(copy.Original, copy.Library);
         await Probe(WindowsLoaderProbe.PreventsChangesDuringLoad, copy);
     }
 
@@ -172,11 +174,12 @@ public sealed class WindowsLoaderTests
             string fixtures = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
                 ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory.");
             Original = Path.GetFullPath(Path.Combine(fixtures, fixture));
+            byte[] content = File.ReadAllBytes(Original); // A missing fixture must not leave a directory behind.
             Above = Path.Combine(Environment.GetFolderPath(place), $"PylorosLoaderRules-{Guid.NewGuid():N}");
             Folder = Path.Combine(Above, "lib");
             Library = Path.Combine(Folder, "pyloros.dll");
             Directory.CreateDirectory(Folder);
-            File.Copy(Original, Library);
+            File.WriteAllBytes(Library, content);
         }
 
         internal string Original { get; }
