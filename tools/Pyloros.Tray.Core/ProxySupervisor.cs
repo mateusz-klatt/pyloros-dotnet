@@ -223,6 +223,7 @@ public sealed class ProxySupervisor : IDisposable
     private async Task ReadLoopAsync(Process process, CancellationToken token)
     {
         const string closedStream = "proxy event stream closed";
+        const int usageError = 2;
         string error = closedStream;
         try
         {
@@ -256,6 +257,8 @@ public sealed class ProxySupervisor : IDisposable
                     }
                 }
             }
+            if (await WaitForExitCodeAsync(process, token).ConfigureAwait(false) == usageError)
+                error = "pylorosctl.exe does not support this tray; install both from the same release";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -286,6 +289,22 @@ public sealed class ProxySupervisor : IDisposable
             stopped = _stateMachine.MarkStopped(error);
         }
         StateChanged?.Invoke(stopped);
+    }
+
+    // A proxy that closed its output normally exits at once. Null means that it still runs.
+    private static async Task<int?> WaitForExitCodeAsync(Process process, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            return process.ExitCode;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     private void HandleProxyEvent(Process process, ProxyEvent proxyEvent)
