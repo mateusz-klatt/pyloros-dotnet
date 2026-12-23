@@ -61,7 +61,7 @@ public sealed class LoaderProcessTests
         }
     }
 
-    private static async Task RunProbe(string scenario, string compatible, string incompatible)
+    internal static async Task RunProbe(string scenario, string library, string secondLibrary)
     {
         var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
@@ -74,8 +74,8 @@ public sealed class LoaderProcessTests
         startInfo.ArgumentList.Add("--loader-probe");
         startInfo.ArgumentList.Add(scenario);
         startInfo.ArgumentList.Add(typeof(PylorosNativeLibrary).Assembly.Location);
-        startInfo.ArgumentList.Add(compatible);
-        startInfo.ArgumentList.Add(incompatible);
+        startInfo.ArgumentList.Add(library);
+        startInfo.ArgumentList.Add(secondLibrary);
 
         using Process child = Process.Start(startInfo)
             ?? throw new InvalidOperationException("The Pyloros loader probe did not start.");
@@ -109,6 +109,9 @@ internal static class LoaderProbe
         try
         {
             Assert.Equal(args[2], typeof(PylorosNativeLibrary).Assembly.Location);
+            if (OperatingSystem.IsWindows() && args[1].StartsWith(WindowsLoaderProbe.Prefix, StringComparison.Ordinal))
+                return WindowsLoaderProbe.Run(args[1], args[3], args[4]);
+
             string compatible = args[3];
             byte[] digest = SHA256.HashData(File.ReadAllBytes(compatible));
             string config = Path.Combine(Path.GetDirectoryName(compatible)!, "fixture");

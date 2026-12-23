@@ -312,7 +312,7 @@ public sealed class WindowsAccessTests
     private static void CreateJunction(string linkPath, string targetPath) =>
         RunSystemTool("cmd.exe", ["/c", "mklink", "/J", linkPath, targetPath]);
 
-    private static void RunSystemTool(string executable, string[] arguments)
+    internal static void RunSystemTool(string executable, string[] arguments)
     {
         var startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, executable))
         {
@@ -328,14 +328,5 @@ public sealed class WindowsAccessTests
         string stderr = process.StandardError.ReadToEnd();
         Assert.True(process.WaitForExit(15000) && process.ExitCode == 0,
             $"{executable} failed ({process.ExitCode}): {stdout}{stderr}");
-    }
-
-    private sealed class WindowsFactAttribute : FactAttribute
-    {
-        public WindowsFactAttribute()
-        {
-            if (!OperatingSystem.IsWindows())
-                Skip = "Windows security descriptor tests require Windows.";
-        }
     }
 }
