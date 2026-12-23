@@ -11,6 +11,7 @@ public enum ProxyEventKind
     Expired,
     Failed,
     Busy,
+    TapAgain,
 }
 
 public sealed record ProxyEvent(
@@ -70,7 +71,8 @@ public static class TrayProtocol
                 "approved" => TryParseTerminal(root, ProxyEventKind.Approved, out proxyEvent),
                 "rejected" => TryParseTerminal(root, ProxyEventKind.Rejected, out proxyEvent),
                 "expired" => TryParseTerminal(root, ProxyEventKind.Expired, out proxyEvent),
-                "failed" => TryParseFailed(root, out proxyEvent),
+                "failed" => TryParseWithReason(root, ProxyEventKind.Failed, out proxyEvent),
+                "tap_again" => TryParseWithReason(root, ProxyEventKind.TapAgain, out proxyEvent),
                 "busy" => TryParseBusy(root, out proxyEvent),
                 _ => false,
             };
@@ -175,7 +177,7 @@ public static class TrayProtocol
         return true;
     }
 
-    private static bool TryParseFailed(JsonElement root, out ProxyEvent? proxyEvent)
+    private static bool TryParseWithReason(JsonElement root, ProxyEventKind kind, out ProxyEvent? proxyEvent)
     {
         proxyEvent = null;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
@@ -189,7 +191,7 @@ public static class TrayProtocol
             return false;
         }
         proxyEvent = new ProxyEvent(
-            ProxyEventKind.Failed, RequestId: id, ClientHost: client, Reason: reason, PcscStatus: pcscStatus);
+            kind, RequestId: id, ClientHost: client, Reason: reason, PcscStatus: pcscStatus);
         return true;
     }
 

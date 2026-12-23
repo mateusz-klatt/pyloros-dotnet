@@ -26,7 +26,8 @@ public sealed record StateTransition(
     ActiveApproval? ActiveApproval,
     string? ListenAddress,
     string? LastError,
-    TrayCommand? OutgoingCommand);
+    TrayCommand? OutgoingCommand,
+    bool WaitsForAnotherTap = false);
 
 public sealed class TrayStateMachine
 {
@@ -37,6 +38,7 @@ public sealed class TrayStateMachine
     private ProxyStatus _status = ProxyStatus.Stopped;
     private bool _sessionLocked = true;
     private ulong _displayedRequestId;
+    private bool _waitsForAnotherTap;
     private ActiveApproval? _activeApproval;
     private string? _listenAddress;
     private string? _lastError;
@@ -175,6 +177,7 @@ public sealed class TrayStateMachine
                     proxyEvent.ClientHost!,
                     proxyEvent.ComparisonCode!,
                     _clock().AddMilliseconds(proxyEvent.RemainingMs));
+                _waitsForAnotherTap = false;
                 Record($"Approval requested by {proxyEvent.ClientHost}.");
                 return Snapshot(null);
 
@@ -187,9 +190,17 @@ public sealed class TrayStateMachine
                     _activeApproval = null;
                     _displayedRequestId = 0;
                 }
-                string status = proxyEvent.PcscStatus is null ? string.Empty : $", PC/SC {proxyEvent.PcscStatus}";
-                string detail = proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason}{status})";
-                Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{detail}.");
+                Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{FormatReason(proxyEvent)}.");
+                return Snapshot(null);
+
+            case ProxyEventKind.TapAgain:
+                // The request stays active with the same code and deadline. The approval object must
+                // stay the same too, because the open dialog uses it to reject the request.
+                if (_activeApproval is { } waiting && waiting.RequestId == proxyEvent.RequestId)
+                {
+                    _waitsForAnotherTap = true;
+                    Record($"Waiting for another tap for {proxyEvent.ClientHost}{FormatReason(proxyEvent)}.");
+                }
                 return Snapshot(null);
 
             case ProxyEventKind.Busy:
@@ -201,6 +212,12 @@ public sealed class TrayStateMachine
         }
     }
 
+    private static string FormatReason(ProxyEvent proxyEvent)
+    {
+        string status = proxyEvent.PcscStatus is null ? string.Empty : $", PC/SC {proxyEvent.PcscStatus}";
+        return proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason}{status})";
+    }
+
     private void Record(string summary)
     {
         // Never persist comparison codes, keys, challenges, or proofs in activity history.
@@ -210,5 +227,5 @@ public sealed class TrayStateMachine
     }
 
     private StateTransition Snapshot(TrayCommand? outgoingCommand) =>
-        new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand);
+        new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand, _waitsForAnotherTap);
 }

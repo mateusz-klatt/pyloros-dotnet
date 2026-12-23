@@ -46,7 +46,7 @@ pamtester: successfully authenticated
 `Pyloros.Tray` launches:
 
 ```text
-pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl
+pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl --jsonl-events 2
 ```
 
 UTF-8 JSON Lines (one object per line, max 4096 bytes):
@@ -59,6 +59,8 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
   - `{"type":"expired","id":1,"client":"holzera"}`
   - `{"type":"failed","id":1,"client":"holzera","reason":"card removed during exchange","pcsc":"0x80100016"}`
     (`reason` and `pcsc` are optional; `pcsc` is the PC/SC status of the reader)
+  - `{"type":"tap_again","id":1,"client":"holzera","remaining_ms":9000,"reason":"card removed during exchange","pcsc":"0x80100016"}`
+    (the tap broke off, and the same request waits for another one; the dialog asks for it)
   - `{"type":"busy","client":"other-host"}`
 - **Tray → Proxy (`stdin`):**
   - `{"type":"displayed","id":1}`
@@ -78,9 +80,10 @@ Use the x64 .NET 10 Desktop Runtime and extract the ZIP before starting the
 application. `REVISION.txt` records the source commit used to build the ZIP.
 
 Download and unpack the Pyloros command-line tool separately. The tray
-requires a build of `pylorosctl.exe` that supports
-`serve-proxy --approval-mode jsonl` and an existing proxy configuration.
-Check the proxy build before launching the tray.
+requires an existing proxy configuration and a build of `pylorosctl.exe` that
+supports `serve-proxy --jsonl-events 2`. Pyloros 1.3.2 and older do not have
+this option, and the tray cannot start them. Check the proxy build before
+launching the tray.
 
 ```powershell
 .\pylorosctl.exe serve-proxy --help

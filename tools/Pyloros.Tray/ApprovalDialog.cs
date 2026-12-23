@@ -6,6 +6,7 @@ internal sealed class ApprovalDialog : Form
 {
     private readonly Label _clientLabel;
     private readonly Label _codeLabel;
+    private readonly Label _actionHint;
     private readonly Label _countdownLabel;
     private readonly System.Windows.Forms.Timer _countdownTimer;
     private readonly Action _onReject;
@@ -17,6 +18,10 @@ internal sealed class ApprovalDialog : Form
         _onReject = onReject;
         _expiresAtUtc = approval.ExpiresAtUtc;
 
+        SuspendLayout();
+        // The positions and sizes below are for Segoe UI, 9 points, at 96 DPI.
+        AutoScaleDimensions = new SizeF(7F, 15F);
+        AutoScaleMode = AutoScaleMode.Font;
         Text = "Pyloros Approval Requested";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -51,11 +56,11 @@ internal sealed class ApprovalDialog : Form
             Size = new Size(408, 52),
         };
 
-        var actionHint = new Label
+        _actionHint = new Label
         {
             Text = "Hold the token on the reader until this window closes. To deny the request, click Reject or close this window.",
-            Location = new Point(16, 144),
-            Size = new Size(408, 38),
+            Location = new Point(16, 142),
+            Size = new Size(408, 48),
         };
 
         _countdownLabel = new Label
@@ -73,12 +78,20 @@ internal sealed class ApprovalDialog : Form
         rejectButton.Click += (_, _) => Close();
         CancelButton = rejectButton;
 
-        Controls.AddRange([header, _clientLabel, _codeLabel, actionHint, _countdownLabel, rejectButton]);
+        Controls.AddRange([header, _clientLabel, _codeLabel, _actionHint, _countdownLabel, rejectButton]);
+        ResumeLayout(performLayout: true);
 
         _countdownTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
         _countdownTimer.Start();
         UpdateCountdown();
+    }
+
+    public void AskForAnotherTap()
+    {
+        _actionHint.Text = "The token could not be read. Lift it, tap it again and hold it there until this window closes. "
+            + "To deny the request, click Reject.";
+        _actionHint.ForeColor = Color.Firebrick;
     }
 
     public void ClearAndClose()

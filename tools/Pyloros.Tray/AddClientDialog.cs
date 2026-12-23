@@ -10,6 +10,10 @@ internal sealed class AddClientDialog : Form
 
     public AddClientDialog()
     {
+        SuspendLayout();
+        // The positions and sizes below are for Segoe UI, 9 points, at 96 DPI.
+        AutoScaleDimensions = new SizeF(7F, 15F);
+        AutoScaleMode = AutoScaleMode.Font;
         Text = "Add a Pyloros client";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -70,6 +74,7 @@ internal sealed class AddClientDialog : Form
         AcceptButton = _add;
         CancelButton = cancel;
         Controls.AddRange([nameLabel, _name, folderLabel, _folder, browse, note, _add, cancel]);
+        ResumeLayout(performLayout: true);
     }
 
     public string ClientName => _name.Text.Trim();

@@ -70,6 +70,8 @@ public sealed class ProxySupervisor : IDisposable
             startInfo.ArgumentList.Add(options.ConfigPath);
             startInfo.ArgumentList.Add("--approval-mode");
             startInfo.ArgumentList.Add("jsonl");
+            startInfo.ArgumentList.Add("--jsonl-events");
+            startInfo.ArgumentList.Add("2");
         }
 
         StateTransition starting;
