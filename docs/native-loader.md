@@ -2,8 +2,8 @@
 
 `PylorosNativeLibrary.Load(path, sha256)` is the only public way to load `libpyloros`.
 It checks the file before any of its code runs. This page is for people who review these
-checks or choose where to install the library. The code is in `Native.Module.cs` and
-`WindowsNativeLibrary.cs`.
+checks or choose where to install the library. The code is in
+`PylorosNativeLibrary.cs`, `Native.Module.cs` and `WindowsNativeLibrary.cs`.
 
 **The danger:** another account on the same computer, or a sandbox that can write to the
 directory, replaces the library or puts another one next to it. The checks do not help
@@ -20,8 +20,11 @@ against an administrator, or against a program that already runs under your acco
 
 After a wrong path or digest, the program can call `Load` again. If something is wrong
 after the library was loaded, for example its version, no later call can use Pyloros in
-this process. A second `Load` of the same file does nothing, and one of a different file
-fails.
+this process.
+
+After a success, a second `Load` with the same path and digest does nothing. One with
+another file or another digest fails, and on Linux and macOS also one that names the same
+file by another path. The library that is already loaded stays usable.
 
 ## On Windows
 
@@ -53,7 +56,11 @@ must be the file that was checked, compared by its file ID.
 
 A directory under `%LOCALAPPDATA%` passes with its normal permissions, and so does one
 under `C:\Program Files` (checked by hand on Windows 11). `%TEMP%` can have entries for
-other accounts, so do not unpack the library there.
+other accounts, so do not unpack the library there. A program that unpacks it by itself
+should give the directory its own permission list and not inherit one.
+
+`Load` also fails if the process has already loaded a library from this path in another
+way.
 
 ## On Linux and macOS
 

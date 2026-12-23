@@ -11,21 +11,24 @@ Native AOT.
 
 ## What you need
 
-- **The native library.** It is not in this package. Download
-  `libpyloros_<version>_<system>` from the
-  [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases) with the same
-  version as this package, now 1.3.2. Check the archive with the signed
+- **The native library.** It is not in this package. Download the archive for your
+  system from the [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases)
+  with the same version as this package, now 1.3.2. Check it with the signed
   `checksums.txt` of the release.
 - **A reader.** `pylorosctl serve-proxy` runs on the computer with the NFC reader. Your
   host needs a `remote.conf` and a client certificate. The
   [Pyloros README](https://github.com/mateusz-klatt/pyloros#readme) shows both.
-- **The public key of each account** as PEM.
+- **The public key of each account** as PEM. `pylorosctl piv export-key` reads it from a
+  PIV token.
 
-| System | Native library |
-| --- | --- |
-| Linux, x64 and ARM64 | `libpyloros.so` |
-| macOS, x64 and ARM64 | `libpyloros.dylib` |
-| Windows, x64 | `pyloros.dll` |
+| System | Archive | Library in it |
+| --- | --- | --- |
+| Linux, x64 or ARM64 | `libpyloros_1.3.2_linux_amd64` or `_arm64` | `libpyloros.so` |
+| macOS, x64 or ARM64 | `libpyloros_1.3.2_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
+| Windows, x64 | `libpyloros_1.3.2_windows_amd64` | `pyloros.dll` |
+
+The automatic tests run on all five systems. They use the real library on Linux x64, and a
+small stand-in for it on the others.
 
 ## Quick start
 
@@ -60,7 +63,10 @@ Console.WriteLine(result.IsVerified ? "Verified" : $"Not verified: {result.Statu
   not count, and the status is `EarlyResponse`.
 - **Every status except `Verified` means no.** `Rejected`, `Timeout` and `Busy` are
   normal answers from the reader. `Unreachable` and `TlsError` point to the network or
-  the certificates. A wrong call throws an exception, for example `PylorosException`.
+  the certificates.
+- **A wrong call or configuration throws**, for example `PylorosException`. If it comes
+  from `FromConfig`, `pylorosctl doctor --remote-config /etc/example/remote.conf` names
+  the reason.
 - **EMV tokens need more:** a password check, a lockout that counts failed taps, and
   `Profile.MastercardCda` or `Profile.VisaFdda` in `allowedProfiles`. The reasons are in
   [SECURITY.md](https://github.com/mateusz-klatt/pyloros/blob/master/SECURITY.md).
