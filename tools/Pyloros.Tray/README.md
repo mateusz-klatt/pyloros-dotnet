@@ -57,7 +57,8 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
   - `{"type":"approved","id":1,"client":"holzera"}`
   - `{"type":"rejected","id":1,"client":"holzera"}`
   - `{"type":"expired","id":1,"client":"holzera"}`
-  - `{"type":"failed","id":1,"client":"holzera","reason":"reader_unavailable"}`
+  - `{"type":"failed","id":1,"client":"holzera","reason":"card removed during exchange","pcsc":"0x80100016"}`
+    (`reason` and `pcsc` are optional; `pcsc` is the PC/SC status of the reader)
   - `{"type":"busy","client":"other-host"}`
 - **Tray → Proxy (`stdin`):**
   - `{"type":"displayed","id":1}`

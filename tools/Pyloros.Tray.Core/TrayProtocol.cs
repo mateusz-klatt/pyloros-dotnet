@@ -20,7 +20,8 @@ public sealed record ProxyEvent(
     string? ComparisonCode = null,
     long RemainingMs = 0,
     string? ListenAddress = null,
-    string? Reason = null);
+    string? Reason = null,
+    string? PcscStatus = null);
 
 public enum TrayCommandKind
 {
@@ -182,18 +183,13 @@ public static class TrayProtocol
         {
             return false;
         }
-        string? reason = null;
-        if (root.TryGetProperty("reason", out JsonElement reasonElement)
-            && reasonElement.ValueKind != JsonValueKind.Null)
+        if (!TryGetOptionalString(root, "reason", 128, out string? reason)
+            || !TryGetOptionalString(root, "pcsc", 16, out string? pcscStatus))
         {
-            if (reasonElement.ValueKind != JsonValueKind.String)
-                return false;
-            string? text = reasonElement.GetString();
-            if (!IsSafeDisplayText(text, 128))
-                return false;
-            reason = text;
+            return false;
         }
-        proxyEvent = new ProxyEvent(ProxyEventKind.Failed, RequestId: id, ClientHost: client, Reason: reason);
+        proxyEvent = new ProxyEvent(
+            ProxyEventKind.Failed, RequestId: id, ClientHost: client, Reason: reason, PcscStatus: pcscStatus);
         return true;
     }
 
@@ -216,6 +212,14 @@ public static class TrayProtocol
             return false;
         value = text;
         return true;
+    }
+
+    private static bool TryGetOptionalString(JsonElement root, string name, int maxLength, out string? value)
+    {
+        value = null;
+        return !root.TryGetProperty(name, out JsonElement element)
+            || element.ValueKind == JsonValueKind.Null
+            || TryGetNonEmptyString(root, name, maxLength, out value);
     }
 
     private static bool TryGetPositiveUInt64(JsonElement root, string name, out ulong value)
