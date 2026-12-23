@@ -82,8 +82,9 @@ application. `REVISION.txt` records the source commit used to build the ZIP.
 Download and unpack the Pyloros command-line tool separately. The tray
 requires an existing proxy configuration and a build of `pylorosctl.exe` that
 supports `serve-proxy --jsonl-events 2`. Pyloros 1.3.2 and older do not have
-this option, and the tray cannot start them. Check the proxy build before
-launching the tray.
+this option. The tray cannot use them and shows `Error (pylorosctl.exe does not
+support this tray; install both from the same release)`. Check the proxy build
+before launching the tray.
 
 ```powershell
 .\pylorosctl.exe serve-proxy --help

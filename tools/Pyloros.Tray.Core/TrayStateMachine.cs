@@ -227,5 +227,6 @@ public sealed class TrayStateMachine
     }
 
     private StateTransition Snapshot(TrayCommand? outgoingCommand) =>
-        new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand, _waitsForAnotherTap);
+        new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand,
+            _waitsForAnotherTap && _activeApproval is not null);
 }

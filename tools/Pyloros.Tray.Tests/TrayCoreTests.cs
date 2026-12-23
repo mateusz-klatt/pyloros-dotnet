@@ -163,8 +163,10 @@ public sealed class TrayCoreTests
             "Waiting for another tap for holzera (card removed during exchange, PC/SC 0x80100016).",
             sm.GetRecentActivity()[^1].Summary);
 
-        // The dialog can still reject the request.
-        Assert.Equal(TrayCommand.Reject(5), sm.RejectRequest(5).OutgoingCommand);
+        // The dialog can still reject the request. Then nothing waits any more.
+        StateTransition rejected = sm.RejectRequest(5);
+        Assert.Equal(TrayCommand.Reject(5), rejected.OutgoingCommand);
+        Assert.False(rejected.WaitsForAnotherTap);
 
         // The next request starts without the hint. A restarted proxy can use the same number again.
         StateTransition next = sm.HandleEvent(requested);
@@ -273,12 +275,12 @@ public sealed class TrayCoreTests
                 completedTcs.TrySetResult(transition);
         };
 
-        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        // The program of these tests plays the proxy. It gets the arguments that the real one gets.
         supervisor.OnSessionUnlocked();
         supervisor.Start(new ProxyLaunchOptions(
-            ExecutablePath: dotnet,
-            ConfigPath: "ignored-in-fake-proxy",
-            ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, "--fake-proxy"]));
+            ExecutablePath: Path.ChangeExtension(
+                typeof(TrayCoreTests).Assembly.Location, OperatingSystem.IsWindows() ? ".exe" : null),
+            ConfigPath: "fake-proxy.conf"));
 
         StateTransition ready = await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("127.0.0.1:8443", ready.ListenAddress);
@@ -299,9 +301,11 @@ public sealed class TrayCoreTests
     }
 
     [Theory]
-    [InlineData("--invalid-proxy")]
-    [InlineData("--unpaired-surrogate-proxy")]
-    public async Task SupervisorStopsChildOnInvalidEvent(string mode)
+    [InlineData("--invalid-proxy", "invalid proxy event stream")]
+    [InlineData("--unpaired-surrogate-proxy", "invalid proxy event stream")]
+    [InlineData("--failing-proxy", "proxy event stream closed")]
+    [InlineData("--unknown-option", "pylorosctl.exe does not support this tray; install both from the same release")]
+    public async Task SupervisorTellsWhyTheProxyStopped(string mode, string expectedError)
     {
         using var supervisor = new ProxySupervisor(new TrayStateMachine());
         var stopped = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -317,7 +321,7 @@ public sealed class TrayCoreTests
             ExtraArguments: [typeof(TrayCoreTests).Assembly.Location, mode]));
 
         StateTransition error = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal("invalid proxy event stream", error.LastError);
+        Assert.Equal(expectedError, error.LastError);
         Assert.Null(error.ActiveApproval);
         Assert.False(supervisor.IsRunning);
     }
@@ -349,7 +353,9 @@ internal static class FakeProxyEntry
             Console.In.ReadLine();
             return 0;
         }
-        if (args is not ["--fake-proxy"])
+        if (args is ["--failing-proxy"])
+            return 1;
+        if (args is not ["serve-proxy", "--config", "fake-proxy.conf", "--approval-mode", "jsonl", "--jsonl-events", "2"])
             return 2;
 
         Console.Out.WriteLine("""{"type":"ready","listen":"127.0.0.1:8443"}""");
