@@ -133,7 +133,8 @@ public sealed class WindowsLoaderTests
     [InlineData("file", "RX")]
     [InlineData("directory", "RX")]
     [InlineData("above", "RX")]
-    // Another account may add entries next to the directory of the library, but not in it.
+    // Another account may add directories next to the library, and files or directories further up.
+    [InlineData("directory", "AD")]
     [InlineData("above", "WD")]
     [InlineData("above", "AD")]
     public async Task HarmlessPermissionForAnotherAccountIsAccepted(string target, string permission)
@@ -288,7 +289,8 @@ internal static class WindowsLoaderProbe
         string movedFolder = folder + "-moved";
         void Write()
         {
-            // Shares everything, so only the handle of the loader can stand in the way.
+            // Windows refuses this for every loaded library. Rename and Delete are what shows that the
+            // loader keeps the file open.
             using var file = new FileStream(library, FileMode.Open, FileAccess.Write,
                 FileShare.ReadWrite | FileShare.Delete);
             file.Write(content);

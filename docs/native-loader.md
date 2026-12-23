@@ -55,9 +55,9 @@ stops if it needs any library that is not part of Windows. Afterwards the loaded
 must be the file that was checked, compared by its file ID.
 
 A directory under `%LOCALAPPDATA%` passes with its normal permissions, and so does one
-under `C:\Program Files` (checked by hand on Windows 11). `%TEMP%` can have entries for
-other accounts, so do not unpack the library there. A program that unpacks it by itself
-should give the directory its own permission list and not inherit one.
+under `C:\Program Files`. `%TEMP%` can have entries for other accounts, so do not unpack
+the library there. A program that unpacks it by itself should give the directory its own
+permission list and not inherit one.
 
 `Load` also fails if the process has already loaded a library from this path in another
 way.
