@@ -187,7 +187,8 @@ public sealed class TrayStateMachine
                     _activeApproval = null;
                     _displayedRequestId = 0;
                 }
-                string detail = proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason})";
+                string status = proxyEvent.PcscStatus is null ? string.Empty : $", PC/SC {proxyEvent.PcscStatus}";
+                string detail = proxyEvent.Reason is null ? string.Empty : $" ({proxyEvent.Reason}{status})";
                 Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{detail}.");
                 return Snapshot(null);
 

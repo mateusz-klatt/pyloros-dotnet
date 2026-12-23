@@ -30,6 +30,13 @@ public sealed class TrayCoreTests
         Assert.True(TrayProtocol.TryParseEvent(
             """{"type":"failed","id":7,"client":"holzera","reason":"reader_unavailable"}""", out ProxyEvent? failed));
         Assert.Equal("reader_unavailable", failed!.Reason);
+        Assert.Null(failed.PcscStatus);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"failed","id":7,"client":"holzera","reason":"card removed during exchange","pcsc":"0x80100016"}""",
+            out ProxyEvent? lifted));
+        Assert.Equal("card removed during exchange", lifted!.Reason);
+        Assert.Equal("0x80100016", lifted.PcscStatus);
 
         Assert.True(TrayProtocol.TryParseEvent(
             """{"type":"busy","client":"other-host"}""", out ProxyEvent? busy));
@@ -48,6 +55,10 @@ public sealed class TrayCoreTests
             """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000}""",
             """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0}""",
             """{"type":"busy","client":"\ud800"}""",
+            """{"type":"failed","id":1,"client":"holzera","reason":7}""",
+            """{"type":"failed","id":1,"client":"holzera","reason":"card reset","pcsc":2148532246}""",
+            """{"type":"failed","id":1,"client":"holzera","reason":"card reset","pcsc":"0x80100016\n"}""",
+            """{"type":"failed","id":1,"client":"holzera","reason":"card reset","pcsc":"0x8010001600000000"}""",
             new string('a', TrayProtocol.MaxLineLength + 1),
         ];
         foreach (string bad in invalid)
@@ -137,15 +148,20 @@ public sealed class TrayCoreTests
             ComparisonCode: "ABCD-EFGH", RemainingMs: 15000));
         sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Failed, RequestId: 2, ClientHost: "workstation-2", Reason: "card exchange error"));
+        sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Failed, RequestId: 3, ClientHost: "workstation-2",
+            Reason: "card removed during exchange", PcscStatus: "0x80100016"));
         sm.HandleEvent(new ProxyEvent(ProxyEventKind.Busy, ClientHost: "workstation-3"));
 
         IReadOnlyList<string> lines = TrayStateMachine.FormatRecentActivity(
             sm.GetRecentActivity(), plusTwo, referenceTimeUtc: now);
 
         Assert.Equal("00:05:10  Busy: refused concurrent request from workstation-3.", lines[0]);
-        Assert.Equal("00:05:10  Failed for workstation-2 (card exchange error).", lines[1]);
-        Assert.Equal("00:05:10  Approval requested by workstation-2.", lines[2]);
-        Assert.Equal("2026-12-18 23:59:50  Approved for workstation-1.", lines[3]);
+        Assert.Equal(
+            "00:05:10  Failed for workstation-2 (card removed during exchange, PC/SC 0x80100016).", lines[1]);
+        Assert.Equal("00:05:10  Failed for workstation-2 (card exchange error).", lines[2]);
+        Assert.Equal("00:05:10  Approval requested by workstation-2.", lines[3]);
+        Assert.Equal("2026-12-18 23:59:50  Approved for workstation-1.", lines[4]);
         Assert.DoesNotContain(lines, line => line.Contains("2345-6789", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.Contains("ABCD-EFGH", StringComparison.Ordinal));
 

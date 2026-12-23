@@ -53,7 +53,7 @@ internal sealed class ApprovalDialog : Form
 
         var actionHint = new Label
         {
-            Text = "Tap your token on the reader to approve. Reject is the only button here — click Reject or close this window to deny.",
+            Text = "Hold the token on the reader until this window closes. To deny the request, click Reject or close this window.",
             Location = new Point(16, 144),
             Size = new Size(408, 38),
         };
