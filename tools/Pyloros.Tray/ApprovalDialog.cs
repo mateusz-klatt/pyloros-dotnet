@@ -18,6 +18,10 @@ internal sealed class ApprovalDialog : Form
         _onReject = onReject;
         _expiresAtUtc = approval.ExpiresAtUtc;
 
+        SuspendLayout();
+        // The positions and sizes below are for Segoe UI, 9 points, at 96 DPI.
+        AutoScaleDimensions = new SizeF(7F, 15F);
+        AutoScaleMode = AutoScaleMode.Font;
         Text = "Pyloros Approval Requested";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -75,6 +79,7 @@ internal sealed class ApprovalDialog : Form
         CancelButton = rejectButton;
 
         Controls.AddRange([header, _clientLabel, _codeLabel, _actionHint, _countdownLabel, rejectButton]);
+        ResumeLayout(performLayout: true);
 
         _countdownTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
