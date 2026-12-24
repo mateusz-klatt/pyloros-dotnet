@@ -26,9 +26,9 @@ internal static class WindowsNativeLibrary
     private static readonly SecurityIdentifier InstallerSid =
         new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
 
-    internal static string ResolvePath(string path)
+    internal static string ResolvePath(string libraryPath)
     {
-        string candidate = NormalizeLocalPath(path);
+        string candidate = NormalizeLocalPath(libraryPath);
         for (int links = 0; links < 64; links++)
         {
             string root = Path.GetPathRoot(candidate)!;
@@ -53,14 +53,14 @@ internal static class WindowsNativeLibrary
         throw new IOException("Too many links while resolving the Pyloros library path.");
     }
 
-    private static string NormalizeLocalPath(string path)
+    private static string NormalizeLocalPath(string libraryPath)
     {
-        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':'
-            || path[2] is not ('\\' or '/') || path.AsSpan(2).Contains(':'))
+        if (libraryPath.Length < 3 || !char.IsAsciiLetter(libraryPath[0]) || libraryPath[1] != ':'
+            || libraryPath[2] is not ('\\' or '/') || libraryPath.AsSpan(2).Contains(':'))
         {
-            throw new ArgumentException("The Pyloros library requires an absolute local drive path.", nameof(path));
+            throw new ArgumentException("The Pyloros library requires an absolute local drive path.", nameof(libraryPath));
         }
-        string fullPath = Path.GetFullPath(path);
+        string fullPath = Path.GetFullPath(libraryPath);
         string root = Path.GetPathRoot(fullPath)!;
         VerifyDriveRoot(root);
         return fullPath;
@@ -106,10 +106,10 @@ internal static class WindowsNativeLibrary
         }
     }
 
-    internal static DirectoryHandles PinParents(string path)
+    internal static DirectoryHandles PinParents(string libraryPath)
     {
-        string parent = Path.GetDirectoryName(path)
-            ?? throw new ArgumentException("The native library path must name a file.", nameof(path));
+        string parent = Path.GetDirectoryName(libraryPath)
+            ?? throw new ArgumentException("The native library path must name a file.", nameof(libraryPath));
         var chain = new List<string>();
         for (string? directory = parent; directory is not null; directory = Path.GetDirectoryName(directory))
             chain.Add(directory);
