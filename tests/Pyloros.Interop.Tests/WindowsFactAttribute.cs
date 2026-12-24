@@ -24,7 +24,9 @@ internal static class WindowsOnly
     {
         if (!OperatingSystem.IsWindows())
             return "This test requires Windows.";
+        // GitHub Actions never skips these tests: without the rights they fail, so the loss is noticed.
         return elevated && !Environment.IsPrivilegedProcess
+            && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
             ? "This test requires an elevated administrator account." : null;
     }
 }

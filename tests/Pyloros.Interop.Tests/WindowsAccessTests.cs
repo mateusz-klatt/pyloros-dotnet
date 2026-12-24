@@ -67,7 +67,7 @@ public sealed class WindowsAccessTests
         string[] paths = [@"\\example.invalid\share\pyloros.dll", @"\\?\C:\pyloros.dll",
             @"\\.\C:\pyloros.dll", @"\??\C:\pyloros.dll", "C:pyloros.dll"];
         foreach (string path in paths)
-            Assert.Throws<ArgumentException>(() => WindowsNativeLibrary.ResolvePath(path));
+            Assert.Throws<ArgumentException>("libraryPath", () => WindowsNativeLibrary.ResolvePath(path));
     }
 
     [WindowsFact]
