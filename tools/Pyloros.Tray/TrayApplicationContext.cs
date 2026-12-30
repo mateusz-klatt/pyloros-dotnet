@@ -333,7 +333,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var dialog = new ApprovalDialog(approval, () => _supervisor.RejectRequest(approval));
+        ApprovalDialog? dialog = CreateVerifiedApprovalDialog(
+            approval,
+            () => _supervisor.RejectRequest(approval),
+            () =>
+            {
+                _dialogApproval = null;
+                _supervisor.RejectUncheckedOperation(approval);
+            });
+        if (dialog is null)
+            return;
+
         _approvalDialog = dialog;
         dialog.Shown += (_, _) =>
         {
@@ -345,13 +355,50 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _supervisor.OnSessionLocked();
                 return;
             }
-            if (dialog.TryComputeDisplayedOperationDigest(out string? displayedDigest))
-                _supervisor.AcknowledgeDisplayed(approval, displayedDigest);
-            else
-                _supervisor.RejectUncheckedOperation(approval);
+            _ = VerifyShownDialog(
+                dialog,
+                displayedDigest => _supervisor.AcknowledgeDisplayed(approval, displayedDigest),
+                () =>
+                {
+                    _approvalDialog = null;
+                    _dialogApproval = null;
+                    _supervisor.RejectUncheckedOperation(approval);
+                });
         };
         dialog.Show();
         dialog.Activate();
+    }
+
+    internal static ApprovalDialog? CreateVerifiedApprovalDialog(
+        ActiveApproval approval,
+        Action onReject,
+        Action onCheckFailed)
+    {
+        var dialog = new ApprovalDialog(approval, onReject);
+        if (!dialog.TryComputeDisplayedOperationDigest(out _))
+        {
+            dialog.ClearAndClose();
+            dialog.Dispose();
+            onCheckFailed();
+            return null;
+        }
+        return dialog;
+    }
+
+    internal static bool VerifyShownDialog(
+        ApprovalDialog dialog,
+        Action<string?> onAcknowledge,
+        Action onCheckFailed)
+    {
+        if (dialog.TryComputeDisplayedOperationDigest(out string? displayedDigest))
+        {
+            onAcknowledge(displayedDigest);
+            return true;
+        }
+        dialog.ClearAndClose();
+        dialog.Dispose();
+        onCheckFailed();
+        return false;
     }
 
     private void PopulateRecentActivity()

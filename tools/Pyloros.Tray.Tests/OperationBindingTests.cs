@@ -335,21 +335,68 @@ public sealed class OperationBindingTests
                 Assert.Equal(string.Empty, legacyDialog.DisplayedOperationNotice);
             }
 
-            // 4. Tampered digest on ActiveApproval fails TryComputeDisplayedOperationDigest.
-            var tampered = new ActiveApproval(
-                RequestId: 10,
-                ClientHost: "ws-a",
-                ComparisonCode: "7K3M-9QXA",
-                ExpiresAtUtc: DateTimeOffset.UtcNow.AddSeconds(15),
-                Protocol: 4,
-                Operation: new PamOperation("sshd", "root"),
-                OperationDigest: new string('0', 64));
-            using (var tamperedDialog = new ApprovalDialog(tampered, () => { }))
+            // 4. Tampered digest fails pre-Show verification on the hidden dialog without showing or invoking onReject.
+            var sm = new TrayStateMachine();
+            sm.MarkStarting();
+            sm.OnSessionUnlocked();
+            sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+            const string vec2Digest = "41dde3da5557b2db3acb9a32b4192ca428950be3606e354808cc82f7d75d79f0";
+            ActiveApproval validActive = sm.HandleEvent(new ProxyEvent(
+                ProxyEventKind.Requested, RequestId: 10, ClientHost: "ws-a",
+                ComparisonCode: "7K3M-9QXA", RemainingMs: 15000, Protocol: 4,
+                Operation: new PamOperation("sshd", "root"), OperationDigest: vec2Digest)).ActiveApproval!;
+
+            ActiveApproval tampered = validActive with { OperationDigest = new string('0', 64) };
+            bool hiddenRejectedByUser = false;
+            StateTransition? hiddenFailureTransition = null;
+            ApprovalDialog? hiddenDialog = TrayApplicationContext.CreateVerifiedApprovalDialog(
+                tampered,
+                () => hiddenRejectedByUser = true,
+                () => hiddenFailureTransition = sm.RejectUncheckedOperation(tampered.RequestId));
+            Assert.Null(hiddenDialog);
+            Assert.False(hiddenRejectedByUser);
+            Assert.NotNull(hiddenFailureTransition);
+            Assert.Null(hiddenFailureTransition!.ActiveApproval);
+            Assert.Equal(TrayCommand.Reject(10), hiddenFailureTransition.OutgoingCommand);
+            Assert.Equal("Request from ws-a rejected: the operation could not be checked.", hiddenFailureTransition.UserNotice);
+            Assert.Equal(
+                "Request from ws-a rejected: the operation could not be checked.",
+                sm.GetRecentActivity()[^1].Summary);
+
+            // 5. Valid dialog passes pre-Show and post-Shown verification; late failure clears, disposes, and rejects.
+            ActiveApproval validActive2 = sm.HandleEvent(new ProxyEvent(
+                ProxyEventKind.Requested, RequestId: 11, ClientHost: "ws-a",
+                ComparisonCode: "7K3M-9QXA", RemainingMs: 15000, Protocol: 4,
+                Operation: new PamOperation("sshd", "root"), OperationDigest: vec2Digest)).ActiveApproval!;
+            using (ApprovalDialog? verifiedDialog = TrayApplicationContext.CreateVerifiedApprovalDialog(
+                validActive2, () => { }, () => Assert.Fail("Valid dialog must pass pre-Show check.")))
             {
-                Assert.False(tamperedDialog.TryComputeDisplayedOperationDigest(out string? digest));
-                Assert.Null(digest);
-                tamperedDialog.ClearAndClose();
+                Assert.NotNull(verifiedDialog);
+                Assert.False(verifiedDialog!.Visible);
+                string? acknowledgedDigest = null;
+                Assert.True(TrayApplicationContext.VerifyShownDialog(
+                    verifiedDialog,
+                    d => acknowledgedDigest = d,
+                    () => Assert.Fail("Valid dialog must pass post-Shown check.")));
+                Assert.Equal(vec2Digest, acknowledgedDigest);
+                verifiedDialog.ClearAndClose();
             }
+
+            bool lateRejectedByUser = false;
+            StateTransition? lateFailureTransition = null;
+            using var lateFailDialog = new ApprovalDialog(tampered, () => lateRejectedByUser = true);
+            Assert.False(TrayApplicationContext.VerifyShownDialog(
+                lateFailDialog,
+                _ => Assert.Fail("Tampered dialog must not acknowledge."),
+                () => lateFailureTransition = sm.RejectUncheckedOperation(validActive2.RequestId)));
+            Assert.True(lateFailDialog.IsDisposed);
+            Assert.False(lateRejectedByUser);
+            Assert.Equal(string.Empty, lateFailDialog.DisplayedService);
+            Assert.Equal(string.Empty, lateFailDialog.DisplayedCode);
+            Assert.NotNull(lateFailureTransition);
+            Assert.Null(lateFailureTransition!.ActiveApproval);
+            Assert.Equal(TrayCommand.Reject(11), lateFailureTransition.OutgoingCommand);
+            Assert.Equal("Request from ws-a rejected: the operation could not be checked.", lateFailureTransition.UserNotice);
         });
     }
 
