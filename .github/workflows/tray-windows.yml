@@ -82,6 +82,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  protocol4-integration:
+    name: Verify Pyloros.Tray against pylorosctl --jsonl-events 3 (win-x64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mateusz-klatt/pyloros
+          ref: ccf33cbcf705755aeebaa132bf31d6972e7ead81fdead83a3628471bf05589d8 # #171 step 3
+          path: build/core-source
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build pylorosctl and test proxy harness from the pinned core revision
+        shell: pwsh
+        env:
+          OPENSSL_ROOT_DIR: C:/Program Files/OpenSSL
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $coreSource = (Resolve-Path 'build/core-source').Path
+          $buildDir = Join-Path $env:RUNNER_TEMP 'pyloros-core-build'
+          cmake -S tools/Pyloros.Tray.Tests/proxy_harness -B $buildDir -G 'Visual Studio 17 2022' -A x64 `
+            "-DPYLOROS_CORE_SOURCE=$coreSource" `
+            -DOPENSSL_USE_STATIC_LIBS=ON `
+            -DOPENSSL_MSVC_STATIC_RT=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $buildDir --config Release --target pylorosctl pyloros_tray_proxy_harness --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ctl = Join-Path $buildDir 'core\Release\pylorosctl.exe'
+          $harness = Join-Path $buildDir 'Release\pyloros_tray_proxy_harness.exe'
+          if (-not (Test-Path -LiteralPath $ctl -PathType Leaf)) { throw 'pylorosctl.exe was not built.' }
+          if (-not (Test-Path -LiteralPath $harness -PathType Leaf)) { throw 'pyloros_tray_proxy_harness.exe was not built.' }
+          "PYLOROS_TEST_PROXY_EXE=$ctl" >> $env:GITHUB_ENV
+          "PYLOROS_TEST_PROXY_HARNESS_EXE=$harness" >> $env:GITHUB_ENV
+
+      - name: Run live protocol 4 and JSONL 3 tray integration tests
+        run: >-
+          dotnet test tools/Pyloros.Tray.Tests/Pyloros.Tray.Tests.csproj
+          --configuration Release
+          --filter FullyQualifiedName~RealProxyProtocol4Tests
+
   installer-preview:
     name: Compile the Inno Setup tray preview
     needs: package

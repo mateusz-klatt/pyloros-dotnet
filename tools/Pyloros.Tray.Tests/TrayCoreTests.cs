@@ -6,6 +6,9 @@ namespace Pyloros.Tray.Tests;
 
 public sealed class TrayCoreTests
 {
+    private const string Vector1Digest = "348cfed938fa6eab6401596be7f8301c378936801d6e1517f7220159c3c353b7";
+    private const string Vector2Digest = "41dde3da5557b2db3acb9a32b4192ca428950be3606e354808cc82f7d75d79f0";
+
     [Fact]
     public void ProtocolParsesValidEventsAndRejectsMalformedInput()
     {
@@ -15,13 +18,32 @@ public sealed class TrayCoreTests
         Assert.Equal("0.0.0.0:8443", ready.ListenAddress);
 
         Assert.True(TrayProtocol.TryParseEvent(
-            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}""",
             out ProxyEvent? req));
         Assert.Equal(ProxyEventKind.Requested, req!.Kind);
         Assert.Equal(7UL, req.RequestId);
         Assert.Equal("holzera", req.ClientHost);
         Assert.Equal("ABCD-EFGH", req.ComparisonCode);
         Assert.Equal(15000L, req.RemainingMs);
+        Assert.Equal(3, req.Protocol);
+        Assert.Null(req.Operation);
+        Assert.Null(req.OperationDigest);
+        Assert.False(req.OperationCheckFailed);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            """{"type":"requested","id":8,"client":"holzera","code":"7K3M-9QXA","remaining_ms":15000,"protocol":2}""",
+            out ProxyEvent? reqV2));
+        Assert.Equal(2, reqV2!.Protocol);
+        Assert.Null(reqV2.Operation);
+        Assert.False(reqV2.OperationCheckFailed);
+
+        Assert.True(TrayProtocol.TryParseEvent(
+            $$"""{"type":"requested","id":9,"client":"ws-a","code":"7K3M-9QXA","remaining_ms":15000,"protocol":4,"op":{"kind":"pam","service":"sudo","account":"alice","requester":"alice","tty":"/dev/pts/3"},"op_digest":"{{Vector1Digest}}"}""",
+            out ProxyEvent? reqV4));
+        Assert.Equal(4, reqV4!.Protocol);
+        Assert.Equal(new PamOperation("sudo", "alice", "alice", "/dev/pts/3"), reqV4.Operation);
+        Assert.Equal(Vector1Digest, reqV4.OperationDigest);
+        Assert.False(reqV4.OperationCheckFailed);
 
         Assert.True(TrayProtocol.TryParseEvent(
             """{"type":"approved","id":7,"client":"holzera"}""", out ProxyEvent? approved));
@@ -56,11 +78,18 @@ public sealed class TrayCoreTests
             "not json",
             "[]",
             """{"type":"unknown"}""",
-            """{"type":"requested","id":0,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""",
-            """{"type":"requested","id":1,"client":"holzera","code":"BAD-CODE","remaining_ms":15000}""",
-            """{"type":"requested","id":1,"client":"holzera","code":"IIII-OOOO","remaining_ms":15000}""",
-            """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000}""",
-            """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":1}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":5}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":"4"}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3,"op":{"kind":"pam","service":"sshd","account":"root"}}""",
+            $$"""{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":2,"op_digest":"{{Vector2Digest}}"}""",
+            """{"type":"requested","id":7,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3,"protocol":3}""",
+            """{"type":"requested","id":0,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"BAD-CODE","remaining_ms":15000,"protocol":3}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"IIII-OOOO","remaining_ms":15000,"protocol":3}""",
+            """{"type":"requested","id":1,"client":"holzera\nfake","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}""",
+            """{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":0,"protocol":3}""",
             """{"type":"busy","client":"\ud800"}""",
             """{"type":"tap_again","client":"holzera"}""",
             """{"type":"tap_again","id":1,"client":"holzera","reason":""}""",
@@ -73,11 +102,19 @@ public sealed class TrayCoreTests
         foreach (string bad in invalid)
             Assert.False(TrayProtocol.TryParseEvent(bad, out _));
 
+        // Exact wire field order is required by proxy_cli handle_jsonl_command: type, id, then op_digest.
         Assert.Equal("""{"type":"displayed","id":42}""", TrayProtocol.FormatCommand(TrayCommand.Displayed(42)));
+        Assert.Equal(
+            $$"""{"type":"displayed","id":42,"op_digest":"{{Vector1Digest}}"}""",
+            TrayProtocol.FormatCommand(TrayCommand.Displayed(42, Vector1Digest)));
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayProtocol.FormatCommand(TrayCommand.Displayed(0)));
+        Assert.Throws<ArgumentException>(() => TrayProtocol.FormatCommand(TrayCommand.Displayed(42, Vector1Digest.ToUpperInvariant())));
+        Assert.Throws<ArgumentException>(() => TrayProtocol.FormatCommand(TrayCommand.Displayed(42, "abcd")));
         Assert.Equal("""{"type":"reject","id":42}""", TrayProtocol.FormatCommand(TrayCommand.Reject(42)));
         Assert.Equal("""{"type":"shutdown"}""", TrayProtocol.FormatCommand(TrayCommand.Shutdown()));
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayProtocol.FormatCommand(TrayCommand.Reject(0)));
+        Assert.Throws<ArgumentException>(() => TrayProtocol.FormatCommand(new TrayCommand(TrayCommandKind.Reject, 42, Vector1Digest)));
+        Assert.Throws<ArgumentException>(() => TrayProtocol.FormatCommand(new TrayCommand(TrayCommandKind.Shutdown, 0, Vector1Digest)));
     }
 
     [Fact]
@@ -93,13 +130,13 @@ public sealed class TrayCoreTests
         Assert.True(ready.SessionLocked);
         Assert.Equal(TrayCommand.Reject(9), sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 9, ClientHost: "holzera",
-            ComparisonCode: "2345-6789", RemainingMs: 15000)).OutgoingCommand);
+            ComparisonCode: "2345-6789", RemainingMs: 15000, Protocol: 3)).OutgoingCommand);
         Assert.False(sm.OnSessionUnlocked().SessionLocked);
 
         // Active request while unlocked -> displayed, no outgoing reject.
         var req = sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 10, ClientHost: "holzera",
-            ComparisonCode: "2345-6789", RemainingMs: 15000));
+            ComparisonCode: "2345-6789", RemainingMs: 15000, Protocol: 3));
         Assert.Null(req.OutgoingCommand);
         Assert.NotNull(req.ActiveApproval);
         Assert.Equal("2345-6789", req.ActiveApproval!.ComparisonCode);
@@ -113,7 +150,7 @@ public sealed class TrayCoreTests
         // Incoming request while locked must immediately auto-reject and never display.
         var blocked = sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 11, ClientHost: "holzera",
-            ComparisonCode: "9876-5432", RemainingMs: 15000));
+            ComparisonCode: "9876-5432", RemainingMs: 15000, Protocol: 3));
         Assert.Null(blocked.ActiveApproval);
         Assert.Equal(TrayCommand.Reject(11), blocked.OutgoingCommand);
 
@@ -121,7 +158,7 @@ public sealed class TrayCoreTests
         Assert.False(sm.OnSessionUnlocked().SessionLocked);
         var req2 = sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 12, ClientHost: "holzera",
-            ComparisonCode: "ABCD-EFGH", RemainingMs: 12000));
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 12000, Protocol: 3));
         Assert.NotNull(req2.ActiveApproval);
         Assert.Null(sm.RejectRequest(11).OutgoingCommand);
         var userReject = sm.RejectRequest(12);
@@ -148,7 +185,7 @@ public sealed class TrayCoreTests
             Reason: "card removed during exchange", PcscStatus: "0x80100016");
         var requested = new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 5, ClientHost: "holzera",
-            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000);
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000, Protocol: 3);
 
         // Nothing waits yet, so there is no request to tap for.
         Assert.False(sm.HandleEvent(again).WaitsForAnotherTap);
@@ -186,13 +223,15 @@ public sealed class TrayCoreTests
         sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
         sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 1, ClientHost: "workstation-1",
-            ComparisonCode: "2345-6789", RemainingMs: 15000));
+            ComparisonCode: "2345-6789", RemainingMs: 15000, Protocol: 3));
         sm.HandleEvent(new ProxyEvent(ProxyEventKind.Approved, RequestId: 1, ClientHost: "workstation-1"));
 
         now = new DateTimeOffset(2026, 12, 18, 22, 5, 10, TimeSpan.Zero); // 00:05:10 local on Dec 19
         sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Requested, RequestId: 2, ClientHost: "workstation-2",
-            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000));
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000, Protocol: 4,
+            Operation: new PamOperation("sudo", "alice", "alice", "/dev/pts/3"),
+            OperationDigest: Vector1Digest));
         sm.HandleEvent(new ProxyEvent(
             ProxyEventKind.Failed, RequestId: 2, ClientHost: "workstation-2", Reason: "card exchange error"));
         sm.HandleEvent(new ProxyEvent(
@@ -211,6 +250,9 @@ public sealed class TrayCoreTests
         Assert.Equal("2026-12-18 23:59:50  Approved for workstation-1.", lines[4]);
         Assert.DoesNotContain(lines, line => line.Contains("2345-6789", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.Contains("ABCD-EFGH", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("sudo", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("alice", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("/dev/pts/3", StringComparison.Ordinal));
 
         // History stays bounded at MaxHistoryEntries.
         for (ulong i = 3; i <= 30; i++)
@@ -262,17 +304,23 @@ public sealed class TrayCoreTests
         using var supervisor = new ProxySupervisor(sm);
 
         var readyTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var promptTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var completedTcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var promptV4Tcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var badDigestNoticeTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var promptV3Tcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedV3Tcs = new TaskCompletionSource<StateTransition>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         supervisor.StateChanged += transition =>
         {
             if (transition.Status == ProxyStatus.Running && transition.ActiveApproval is null && !readyTcs.Task.IsCompleted)
                 readyTcs.TrySetResult(transition);
             if (transition.ActiveApproval is { RequestId: 99 })
-                promptTcs.TrySetResult(transition);
-            if (promptTcs.Task.IsCompleted && transition.ActiveApproval is null && transition.Status == ProxyStatus.Running)
-                completedTcs.TrySetResult(transition);
+                promptV4Tcs.TrySetResult(transition);
+            if (transition.UserNotice is { } notice)
+                badDigestNoticeTcs.TrySetResult(notice);
+            if (transition.ActiveApproval is { RequestId: 101 })
+                promptV3Tcs.TrySetResult(transition);
+            if (promptV3Tcs.Task.IsCompleted && transition.ActiveApproval is null && transition.Status == ProxyStatus.Running)
+                completedV3Tcs.TrySetResult(transition);
         };
 
         // The program of these tests plays the proxy. It gets the arguments that the real one gets.
@@ -285,14 +333,31 @@ public sealed class TrayCoreTests
         StateTransition ready = await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("127.0.0.1:8443", ready.ListenAddress);
 
-        StateTransition prompt = await promptTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal("holzera", prompt.ActiveApproval!.ClientHost);
-        Assert.Equal("ABCD-EFGH", prompt.ActiveApproval.ComparisonCode);
+        // 1. Valid protocol 4 request -> acknowledged with exact type,id,op_digest command.
+        StateTransition promptV4 = await promptV4Tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("holzera", promptV4.ActiveApproval!.ClientHost);
+        Assert.Equal("ABCD-EFGH", promptV4.ActiveApproval.ComparisonCode);
+        Assert.Equal(4, promptV4.ActiveApproval.Protocol);
+        Assert.Equal(new PamOperation("sudo", "alice", "alice", "/dev/pts/3"), promptV4.ActiveApproval.Operation);
+        Assert.Equal(Vector1Digest, promptV4.ActiveApproval.OperationDigest);
 
-        Assert.False(completedTcs.Task.IsCompleted);
-        supervisor.AcknowledgeDisplayed(prompt.ActiveApproval);
-        StateTransition completed = await completedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Null(completed.ActiveApproval);
+        Assert.True(OperationBinding.TryComputeDigestHex(promptV4.ActiveApproval.Operation, out string? computedDigest));
+        supervisor.AcknowledgeDisplayed(promptV4.ActiveApproval, computedDigest);
+
+        // 2. Fake proxy then sends a protocol 4 request with mismatched digest -> auto-rejected without dialog.
+        string notice = await badDigestNoticeTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("Request from holzera rejected: the operation could not be checked.", notice);
+
+        // 3. Fake proxy then sends a protocol 3 request -> acknowledged with plain type,id command.
+        StateTransition promptV3 = await promptV3Tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(3, promptV3.ActiveApproval!.Protocol);
+        Assert.Null(promptV3.ActiveApproval.Operation);
+        Assert.Null(promptV3.ActiveApproval.OperationDigest);
+        Assert.False(completedV3Tcs.Task.IsCompleted);
+
+        supervisor.AcknowledgeDisplayed(promptV3.ActiveApproval);
+        StateTransition completedV3 = await completedV3Tcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(completedV3.ActiveApproval);
         Assert.Contains(supervisor.GetRecentActivity(), entry => entry.Summary.StartsWith("Approved ", StringComparison.Ordinal));
 
         await supervisor.StopAsync(TimeSpan.FromSeconds(5));
@@ -337,6 +402,9 @@ public sealed class TrayCoreTests
 
 internal static class FakeProxyEntry
 {
+    private const string Vector1Digest = "348cfed938fa6eab6401596be7f8301c378936801d6e1517f7220159c3c353b7";
+    private const string WrongDigest = "0000000000000000000000000000000000000000000000000000000000000000";
+
     internal static int Main(string[] args)
     {
         if (args is ["--invalid-proxy"])
@@ -355,16 +423,39 @@ internal static class FakeProxyEntry
         }
         if (args is ["--failing-proxy"])
             return 1;
-        if (args is not ["serve-proxy", "--config", "fake-proxy.conf", "--approval-mode", "jsonl", "--jsonl-events", "2"])
+        if (args is not ["serve-proxy", "--config", "fake-proxy.conf", "--approval-mode", "jsonl", "--jsonl-events", "3"])
             return 2;
 
         Console.Out.WriteLine("""{"type":"ready","listen":"127.0.0.1:8443"}""");
-        Console.Out.WriteLine("""{"type":"requested","id":99,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}""");
+        Console.Out.WriteLine($$"""{"type":"requested","id":99,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":4,"op":{"kind":"pam","service":"sudo","account":"alice","requester":"alice","tty":"/dev/pts/3"},"op_digest":"{{Vector1Digest}}"}""");
         Console.Out.Flush();
 
         string? line;
         while ((line = Console.In.ReadLine()) is not null)
         {
+            if (line == $$"""{"type":"displayed","id":99,"op_digest":"{{Vector1Digest}}"}""")
+            {
+                Console.Out.WriteLine("""{"type":"approved","id":99,"client":"holzera"}""");
+                Console.Out.WriteLine($$"""{"type":"requested","id":100,"client":"holzera","code":"7K3M-9QXA","remaining_ms":15000,"protocol":4,"op":{"kind":"pam","service":"sudo","account":"alice"},"op_digest":"{{WrongDigest}}"}""");
+                Console.Out.Flush();
+                continue;
+            }
+            if (line == """{"type":"reject","id":100}""")
+            {
+                Console.Out.WriteLine("""{"type":"rejected","id":100,"client":"holzera"}""");
+                Console.Out.WriteLine("""{"type":"requested","id":101,"client":"holzera","code":"2345-6789","remaining_ms":15000,"protocol":3}""");
+                Console.Out.Flush();
+                continue;
+            }
+            if (line == """{"type":"displayed","id":101}""")
+            {
+                Console.Out.WriteLine("""{"type":"approved","id":101,"client":"holzera"}""");
+                Console.Out.Flush();
+                continue;
+            }
+            if (line == """{"type":"shutdown"}""")
+                return 0;
+
             using JsonDocument doc = JsonDocument.Parse(line);
             string? type = doc.RootElement.GetProperty("type").GetString();
             if (type == "reject")
@@ -372,16 +463,6 @@ internal static class FakeProxyEntry
                 ulong id = doc.RootElement.GetProperty("id").GetUInt64();
                 Console.Out.WriteLine($$"""{"type":"rejected","id":{{id}},"client":"holzera"}""");
                 Console.Out.Flush();
-            }
-            else if (type == "displayed")
-            {
-                ulong id = doc.RootElement.GetProperty("id").GetUInt64();
-                Console.Out.WriteLine($$"""{"type":"approved","id":{{id}},"client":"holzera"}""");
-                Console.Out.Flush();
-            }
-            else if (type == "shutdown")
-            {
-                return 0;
             }
         }
         return 0;

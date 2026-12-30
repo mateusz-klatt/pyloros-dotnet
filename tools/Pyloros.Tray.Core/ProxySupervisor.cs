@@ -71,7 +71,7 @@ public sealed class ProxySupervisor : IDisposable
             startInfo.ArgumentList.Add("--approval-mode");
             startInfo.ArgumentList.Add("jsonl");
             startInfo.ArgumentList.Add("--jsonl-events");
-            startInfo.ArgumentList.Add("2");
+            startInfo.ArgumentList.Add("3");
         }
 
         StateTransition starting;
@@ -115,17 +115,26 @@ public sealed class ProxySupervisor : IDisposable
             ? _stateMachine.RejectRequest(request.RequestId)
             : _stateMachine.GetState());
 
-    public void AcknowledgeDisplayed(ActiveApproval request)
+    public void RejectUncheckedOperation(ActiveApproval request) => ApplyTransition(() =>
+        ReferenceEquals(_stateMachine.ActiveApproval, request)
+            ? _stateMachine.RejectUncheckedOperation(request.RequestId)
+            : _stateMachine.GetState());
+
+    public void AcknowledgeDisplayed(ActiveApproval request, string? displayedOperationDigest = null)
     {
+        StateTransition? rejectedTransition = null;
         lock (_gate)
         {
             if (_process is { } process && ReferenceEquals(_stateMachine.ActiveApproval, request)
-                && _stateMachine.AcknowledgeDisplayed(request.RequestId) is { } command
+                && _stateMachine.AcknowledgeDisplayed(
+                    request.RequestId, displayedOperationDigest, out rejectedTransition) is { } command
                 && !TrySendCommand(process, command))
             {
                 TerminateProxy(process);
             }
         }
+        if (rejectedTransition is not null)
+            StateChanged?.Invoke(rejectedTransition);
     }
 
     public async Task StopAsync(TimeSpan? gracefulTimeout = null)

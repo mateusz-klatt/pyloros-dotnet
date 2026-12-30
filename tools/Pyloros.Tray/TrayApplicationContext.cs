@@ -261,13 +261,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _supervisor.OnSessionLocked();
     }
 
-    private void OnSupervisorStateChanged(StateTransition _)
+    private void OnSupervisorStateChanged(StateTransition transition)
     {
         if (_disposed || !_uiMarshaler.IsHandleCreated)
             return;
+        string? notice = transition.SessionLocked ? null : transition.UserNotice;
         try
         {
-            _uiMarshaler.BeginInvoke(() => ApplyUiTransition(_supervisor.GetState()));
+            _uiMarshaler.BeginInvoke(() =>
+            {
+                ApplyUiTransition(_supervisor.GetState());
+                if (!_disposed && notice is not null)
+                    _notifyIcon.ShowBalloonTip(5000, "Pyloros Proxy", notice, ToolTipIcon.Warning);
+            });
         }
         catch (InvalidOperationException) when (_disposed)
         {
@@ -334,10 +340,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
             if (!ReferenceEquals(_approvalDialog, dialog) || !dialog.Visible)
                 return;
             dialog.Refresh();
-            if (dialog.Visible && SessionAccess.IsActiveAndUnlocked())
-                _supervisor.AcknowledgeDisplayed(approval);
-            else
+            if (!dialog.Visible || !SessionAccess.IsActiveAndUnlocked())
+            {
                 _supervisor.OnSessionLocked();
+                return;
+            }
+            if (dialog.TryComputeDisplayedOperationDigest(out string? displayedDigest))
+                _supervisor.AcknowledgeDisplayed(approval, displayedDigest);
+            else
+                _supervisor.RejectUncheckedOperation(approval);
         };
         dialog.Show();
         dialog.Activate();
