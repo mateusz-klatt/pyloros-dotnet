@@ -38,22 +38,25 @@ pamtester: successfully authenticated
   paths, or alternate data streams. A custom proxy executable disables
   the tray's autostart toggle.
 - **No secrets in activity logs or tooltips:** Only sanitized status text and
-  client host names appear in history; comparison codes are shown only while an
-  approval dialog is active and cleared immediately when the request ends.
+  client host names appear in history; comparison codes and operation details
+  are shown only while an approval dialog is active and cleared immediately when
+  the request ends.
 
 ## Machine-Readable Proxy IPC (`--approval-mode jsonl`)
 
 `Pyloros.Tray` launches:
 
 ```text
-pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl --jsonl-events 2
+pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl --jsonl-events 3
 ```
 
 UTF-8 JSON Lines (one object per line, max 4096 bytes):
 
 - **Proxy → Tray (`stdout`):**
   - `{"type":"ready","listen":"0.0.0.0:8443"}`
-  - `{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000}`
+  - `{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}`
+  - `{"type":"requested","id":2,"client":"holzera","code":"7K3M-9QXA","remaining_ms":15000,"protocol":4,"op":{"kind":"pam","service":"sudo","account":"alice","requester":"alice","tty":"/dev/pts/3"},"op_digest":"348cfed938fa6eab6401596be7f8301c378936801d6e1517f7220159c3c353b7"}`
+    (`protocol` is `2`, `3`, or `4`; `op` and `op_digest` appear only for protocol 4)
   - `{"type":"approved","id":1,"client":"holzera"}`
   - `{"type":"rejected","id":1,"client":"holzera"}`
   - `{"type":"expired","id":1,"client":"holzera"}`
@@ -63,9 +66,19 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
     (the tap broke off, and the same request waits for another one; the dialog asks for it)
   - `{"type":"busy","client":"other-host"}`
 - **Tray → Proxy (`stdin`):**
-  - `{"type":"displayed","id":1}`
+  - `{"type":"displayed","id":1}` (protocols 2 and 3)
+  - `{"type":"displayed","id":2,"op_digest":"<64 lowercase hex characters>"}` (protocol 4; fields are emitted strictly in `type`, `id`, `op_digest` order)
   - `{"type":"reject","id":1}`
   - `{"type":"shutdown"}`
+
+For protocol 4 requests, the tray validates every operation field against the
+allowed character and length rules, rebuilds the canonical operation description
+from the plain-text values it shows (`UseMnemonic = false`), verifies
+`SHA-256(D) == op_digest`, and sends that digest in `displayed`. If verification
+fails, the tray shows nothing from the request, rejects it immediately, and
+reports `Request from <host> rejected: the operation could not be checked.`
+For protocol 2 and 3 requests, the dialog shows
+`Operation: not stated (older client)` and sends a plain `displayed` command.
 
 The tray acknowledges a request after rendering its dialog in an active, unlocked
 Windows session. The proxy waits for the matching acknowledgment before polling
@@ -81,8 +94,8 @@ application. `REVISION.txt` records the source commit used to build the ZIP.
 
 Download and unpack the Pyloros command-line tool separately. The tray
 requires an existing proxy configuration and a build of `pylorosctl.exe` that
-supports `serve-proxy --jsonl-events 2`. Pyloros 1.3.2 and older do not have
-this option. The tray cannot use them and shows `Error (pylorosctl.exe does not
+supports `serve-proxy --jsonl-events 3`. Pyloros 1.4.0 and older do not support
+level 3. The tray cannot use them and shows `Error (pylorosctl.exe does not
 support this tray; install both from the same release)`. Check the proxy build
 before launching the tray.
 

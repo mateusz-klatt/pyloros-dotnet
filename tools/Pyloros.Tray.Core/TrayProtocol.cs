@@ -22,7 +22,11 @@ public sealed record ProxyEvent(
     long RemainingMs = 0,
     string? ListenAddress = null,
     string? Reason = null,
-    string? PcscStatus = null);
+    string? PcscStatus = null,
+    int Protocol = 0,
+    PamOperation? Operation = null,
+    string? OperationDigest = null,
+    bool OperationCheckFailed = false);
 
 public enum TrayCommandKind
 {
@@ -31,9 +35,14 @@ public enum TrayCommandKind
     Shutdown,
 }
 
-public sealed record TrayCommand(TrayCommandKind Kind, ulong RequestId = 0)
+public sealed record TrayCommand(
+    TrayCommandKind Kind,
+    ulong RequestId = 0,
+    string? OperationDigest = null)
 {
-    public static TrayCommand Displayed(ulong requestId) => new(TrayCommandKind.Displayed, requestId);
+    public static TrayCommand Displayed(ulong requestId, string? operationDigest = null) =>
+        new(TrayCommandKind.Displayed, requestId, operationDigest);
+
     public static TrayCommand Reject(ulong requestId) => new(TrayCommandKind.Reject, requestId);
     public static TrayCommand Shutdown() => new(TrayCommandKind.Shutdown);
 }
@@ -87,22 +96,42 @@ public static class TrayProtocol
     public static string FormatCommand(TrayCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        using var stream = new MemoryStream(64);
+        using var stream = new MemoryStream(128);
         using (var writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
             switch (command.Kind)
             {
                 case TrayCommandKind.Displayed:
+                    if (command.RequestId == 0)
+                        throw new ArgumentOutOfRangeException(nameof(command), "Approval command requires a non-zero request ID.");
+                    if (command.OperationDigest is not null
+                        && !OperationBinding.IsLowercaseHex(command.OperationDigest, OperationBinding.DigestHexLength))
+                    {
+                        throw new ArgumentException("Operation digest must be 64 lowercase hexadecimal characters.", nameof(command));
+                    }
+                    // The proxy parses displayed commands strictly in type, id, op_digest order.
+                    writer.WriteString("type", "displayed");
+                    writer.WriteNumber("id", command.RequestId);
+                    if (command.OperationDigest is not null)
+                        writer.WriteString("op_digest", command.OperationDigest);
+                    break;
+
                 case TrayCommandKind.Reject:
                     if (command.RequestId == 0)
                         throw new ArgumentOutOfRangeException(nameof(command), "Approval command requires a non-zero request ID.");
-                    writer.WriteString("type", command.Kind == TrayCommandKind.Displayed ? "displayed" : "reject");
+                    if (command.OperationDigest is not null)
+                        throw new ArgumentException("Reject command must not carry an operation digest.", nameof(command));
+                    writer.WriteString("type", "reject");
                     writer.WriteNumber("id", command.RequestId);
                     break;
+
                 case TrayCommandKind.Shutdown:
+                    if (command.OperationDigest is not null)
+                        throw new ArgumentException("Shutdown command must not carry an operation digest.", nameof(command));
                     writer.WriteString("type", "shutdown");
                     break;
+
                 default:
                     throw new ArgumentOutOfRangeException(nameof(command), "Unsupported tray command.");
             }
@@ -147,22 +176,164 @@ public static class TrayProtocol
     private static bool TryParseRequested(JsonElement root, out ProxyEvent? proxyEvent)
     {
         proxyEvent = null;
+        if (HasDuplicateProperty(root))
+            return false;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
             || !TryGetNonEmptyString(root, "client", 253, out string? client)
             || !TryGetNonEmptyString(root, "code", 9, out string? code)
             || !IsValidComparisonCode(code)
-            || !TryGetPositiveInt64(root, "remaining_ms", out long remainingMs))
+            || !TryGetPositiveInt64(root, "remaining_ms", out long remainingMs)
+            || !TryGetProtocolVersion(root, out int protocol))
         {
             return false;
         }
 
+        long boundedRemaining = Math.Min(remainingMs, 300_000);
+        if (protocol is 2 or 3)
+        {
+            if (root.TryGetProperty("op", out _) || root.TryGetProperty("op_digest", out _))
+                return false;
+            proxyEvent = new ProxyEvent(
+                ProxyEventKind.Requested,
+                RequestId: id,
+                ClientHost: client,
+                ComparisonCode: code,
+                RemainingMs: boundedRemaining,
+                Protocol: protocol);
+            return true;
+        }
+
+        if (TryVerifyProtocol4Operation(root, out PamOperation? operation, out string? verifiedDigest))
+        {
+            proxyEvent = new ProxyEvent(
+                ProxyEventKind.Requested,
+                RequestId: id,
+                ClientHost: client,
+                ComparisonCode: code,
+                RemainingMs: boundedRemaining,
+                Protocol: 4,
+                Operation: operation,
+                OperationDigest: verifiedDigest);
+            return true;
+        }
+
+        // Never retain unverified operation fields; the state machine will immediately reject
+        // the request without displaying anything from it.
         proxyEvent = new ProxyEvent(
             ProxyEventKind.Requested,
             RequestId: id,
             ClientHost: client,
             ComparisonCode: code,
-            RemainingMs: Math.Min(remainingMs, 300_000));
+            RemainingMs: boundedRemaining,
+            Protocol: 4,
+            OperationCheckFailed: true);
         return true;
+    }
+
+    private static bool TryVerifyProtocol4Operation(
+        JsonElement root,
+        out PamOperation? operation,
+        out string? verifiedDigest)
+    {
+        operation = null;
+        verifiedDigest = null;
+
+        if (!root.TryGetProperty("op", out JsonElement opElement) || opElement.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!root.TryGetProperty("op_digest", out JsonElement digestElement)
+            || digestElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        string? expectedDigest = digestElement.GetString();
+        if (!OperationBinding.IsLowercaseHex(expectedDigest, OperationBinding.DigestHexLength))
+            return false;
+
+        string? kind = null;
+        string? service = null;
+        string? account = null;
+        string? requester = null;
+        string? tty = null;
+        bool seenKind = false;
+        bool seenService = false;
+        bool seenAccount = false;
+        bool seenRequester = false;
+        bool seenTty = false;
+
+        foreach (JsonProperty property in opElement.EnumerateObject())
+        {
+            if (property.Value.ValueKind != JsonValueKind.String)
+                return false;
+            string? value = property.Value.GetString();
+            if (value is null)
+                return false;
+
+            switch (property.Name)
+            {
+                case "kind":
+                    if (seenKind) return false;
+                    seenKind = true;
+                    kind = value;
+                    break;
+                case "service":
+                    if (seenService) return false;
+                    seenService = true;
+                    service = value;
+                    break;
+                case "account":
+                    if (seenAccount) return false;
+                    seenAccount = true;
+                    account = value;
+                    break;
+                case "requester":
+                    if (seenRequester) return false;
+                    seenRequester = true;
+                    requester = value;
+                    break;
+                case "tty":
+                    if (seenTty) return false;
+                    seenTty = true;
+                    tty = value;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        if (!seenKind || !string.Equals(kind, "pam", StringComparison.Ordinal)
+            || !seenService || !seenAccount
+            || service is null || account is null)
+        {
+            return false;
+        }
+
+        var candidate = new PamOperation(service, account, requester, tty);
+        if (!OperationBinding.TryVerifyDigest(candidate, expectedDigest, out verifiedDigest))
+            return false;
+
+        operation = candidate;
+        return true;
+    }
+
+    private static bool TryGetProtocolVersion(JsonElement root, out int protocol)
+    {
+        protocol = 0;
+        return root.TryGetProperty("protocol", out JsonElement element)
+            && element.ValueKind == JsonValueKind.Number
+            && element.TryGetInt32(out protocol)
+            && protocol is 2 or 3 or 4;
+    }
+
+    private static bool HasDuplicateProperty(JsonElement obj)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in obj.EnumerateObject())
+        {
+            if (!seen.Add(property.Name))
+                return true;
+        }
+        return false;
     }
 
     private static bool TryParseTerminal(JsonElement root, ProxyEventKind kind, out ProxyEvent? proxyEvent)

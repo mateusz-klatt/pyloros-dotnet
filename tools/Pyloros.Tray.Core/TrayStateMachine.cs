@@ -14,7 +14,10 @@ public sealed record ActiveApproval(
     ulong RequestId,
     string ClientHost,
     string ComparisonCode,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    int Protocol = 3,
+    PamOperation? Operation = null,
+    string? OperationDigest = null);
 
 public sealed record ActivityEntry(
     DateTimeOffset TimestampUtc,
@@ -27,7 +30,8 @@ public sealed record StateTransition(
     string? ListenAddress,
     string? LastError,
     TrayCommand? OutgoingCommand,
-    bool WaitsForAnotherTap = false);
+    bool WaitsForAnotherTap = false,
+    string? UserNotice = null);
 
 public sealed class TrayStateMachine
 {
@@ -89,6 +93,7 @@ public sealed class TrayStateMachine
         _lastError = null;
         _activeApproval = null;
         _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
         Record("Starting proxy...");
         return Snapshot(null);
     }
@@ -99,6 +104,7 @@ public sealed class TrayStateMachine
         _listenAddress = null;
         _activeApproval = null;
         _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
         _lastError = reason;
         Record(reason is null ? "Proxy stopped." : $"Proxy stopped ({reason}).");
         return Snapshot(null);
@@ -113,6 +119,7 @@ public sealed class TrayStateMachine
             command = TrayCommand.Reject(active.RequestId);
             _activeApproval = null;
             _displayedRequestId = 0;
+            _waitsForAnotherTap = false;
             Record($"Auto-rejected active request from {active.ClientHost} (session locked).");
         }
         else
@@ -135,18 +142,48 @@ public sealed class TrayStateMachine
             return Snapshot(null);
         _activeApproval = null;
         _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
         Record($"Rejected request from {active.ClientHost}.");
         return Snapshot(TrayCommand.Reject(active.RequestId));
     }
 
-    internal TrayCommand? AcknowledgeDisplayed(ulong requestId)
+    public StateTransition RejectUncheckedOperation(ulong requestId)
     {
+        if (_activeApproval is not { } active || active.RequestId != requestId)
+            return Snapshot(null);
+        _ = RejectUncheckedActive(active, out StateTransition rejectedTransition);
+        return rejectedTransition;
+    }
+
+    internal TrayCommand? AcknowledgeDisplayed(
+        ulong requestId,
+        string? displayedOperationDigest,
+        out StateTransition? rejectedTransition)
+    {
+        rejectedTransition = null;
         if (_sessionLocked || _status != ProxyStatus.Running
             || _activeApproval is not { } active || active.RequestId != requestId
             || _displayedRequestId == requestId || active.ExpiresAtUtc <= _clock())
         {
             return null;
         }
+
+        if (active.Protocol == 4)
+        {
+            if (active.Operation is null
+                || active.OperationDigest is null
+                || !OperationBinding.TryVerifyDigest(active.Operation, displayedOperationDigest, out string? verified)
+                || !OperationBinding.FixedTimeEqualsAscii(verified!, active.OperationDigest))
+            {
+                return RejectUncheckedActive(active, out rejectedTransition);
+            }
+
+            _displayedRequestId = requestId;
+            return TrayCommand.Displayed(requestId, verified);
+        }
+
+        if (displayedOperationDigest is not null || active.Operation is not null || active.OperationDigest is not null)
+            return RejectUncheckedActive(active, out rejectedTransition);
 
         _displayedRequestId = requestId;
         return TrayCommand.Displayed(requestId);
@@ -167,6 +204,12 @@ public sealed class TrayStateMachine
             case ProxyEventKind.Requested:
                 if (_status != ProxyStatus.Running || _activeApproval is not null)
                     return Snapshot(TrayCommand.Reject(proxyEvent.RequestId));
+                if (!TryValidateRequestedOperation(proxyEvent, out PamOperation? operation, out string? verifiedDigest))
+                {
+                    string notice = FormatOperationCheckFailedNotice(proxyEvent.ClientHost!);
+                    Record(notice);
+                    return Snapshot(TrayCommand.Reject(proxyEvent.RequestId), userNotice: notice);
+                }
                 if (_sessionLocked)
                 {
                     Record($"Auto-rejected request from {proxyEvent.ClientHost} while session locked.");
@@ -176,8 +219,12 @@ public sealed class TrayStateMachine
                     proxyEvent.RequestId,
                     proxyEvent.ClientHost!,
                     proxyEvent.ComparisonCode!,
-                    _clock().AddMilliseconds(proxyEvent.RemainingMs));
+                    _clock().AddMilliseconds(proxyEvent.RemainingMs),
+                    proxyEvent.Protocol,
+                    operation,
+                    verifiedDigest);
                 _waitsForAnotherTap = false;
+                // Omit operation fields from recent activity history.
                 Record($"Approval requested by {proxyEvent.ClientHost}.");
                 return Snapshot(null);
 
@@ -189,6 +236,7 @@ public sealed class TrayStateMachine
                 {
                     _activeApproval = null;
                     _displayedRequestId = 0;
+                    _waitsForAnotherTap = false;
                 }
                 Record($"{proxyEvent.Kind} for {proxyEvent.ClientHost}{FormatReason(proxyEvent)}.");
                 return Snapshot(null);
@@ -212,6 +260,44 @@ public sealed class TrayStateMachine
         }
     }
 
+    private static bool TryValidateRequestedOperation(
+        ProxyEvent proxyEvent,
+        out PamOperation? operation,
+        out string? verifiedDigest)
+    {
+        operation = null;
+        verifiedDigest = null;
+        if (proxyEvent.OperationCheckFailed)
+            return false;
+
+        if (proxyEvent.Protocol is 2 or 3)
+            return proxyEvent.Operation is null && proxyEvent.OperationDigest is null;
+
+        if (proxyEvent.Protocol != 4)
+            return false;
+
+        if (!OperationBinding.TryVerifyDigest(proxyEvent.Operation, proxyEvent.OperationDigest, out verifiedDigest))
+            return false;
+
+        operation = proxyEvent.Operation;
+        return true;
+    }
+
+    private TrayCommand RejectUncheckedActive(ActiveApproval active, out StateTransition rejectedTransition)
+    {
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
+        string notice = FormatOperationCheckFailedNotice(active.ClientHost);
+        Record(notice);
+        TrayCommand command = TrayCommand.Reject(active.RequestId);
+        rejectedTransition = Snapshot(command, userNotice: notice);
+        return command;
+    }
+
+    private static string FormatOperationCheckFailedNotice(string clientHost) =>
+        $"Request from {clientHost} rejected: the operation could not be checked.";
+
     private static string FormatReason(ProxyEvent proxyEvent)
     {
         string status = proxyEvent.PcscStatus is null ? string.Empty : $", PC/SC {proxyEvent.PcscStatus}";
@@ -220,13 +306,13 @@ public sealed class TrayStateMachine
 
     private void Record(string summary)
     {
-        // Never persist comparison codes, keys, challenges, or proofs in activity history.
+        // Never persist comparison codes, operation fields, keys, challenges, or proofs in activity history.
         if (_history.Count >= MaxHistoryEntries)
             _history.Dequeue();
         _history.Enqueue(new ActivityEntry(_clock(), summary));
     }
 
-    private StateTransition Snapshot(TrayCommand? outgoingCommand) =>
+    private StateTransition Snapshot(TrayCommand? outgoingCommand, string? userNotice = null) =>
         new(_status, _sessionLocked, _activeApproval, _listenAddress, _lastError, outgoingCommand,
-            _waitsForAnotherTap && _activeApproval is not null);
+            _waitsForAnotherTap && _activeApproval is not null, userNotice);
 }
