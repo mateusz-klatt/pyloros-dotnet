@@ -437,7 +437,7 @@ public sealed class OperationBindingTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static void RunOnStaThread(Action action)
+    internal static void RunOnStaThread(Action action)
     {
         Exception? failure = null;
         var thread = new Thread(() =>

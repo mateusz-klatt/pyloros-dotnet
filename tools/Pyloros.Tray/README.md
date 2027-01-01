@@ -147,6 +147,13 @@ over a channel you trust, then delete the folder. Until then, any program runnin
 under your account can read the key. The certificate is valid for 365 days. The
 tray restarts the proxy after any open request has ended.
 
+The new folder goes into `%LOCALAPPDATA%\Pyloros\clients`, which the tray creates
+when it is needed. Explorer hides `AppData`, so paste the path into its address
+bar. **Browse...** selects another place. Do not choose a folder that OneDrive or
+another cloud program synchronizes, because it would upload the private key. With
+OneDrive folder backup, that includes Documents, Pictures and the desktop. The
+tray does not check this.
+
 If the proxy rejects the proposed configuration or the client files cannot be
 saved, the helper leaves `proxy.conf` alone. It also checks for edits made
 during approval and before replacing the file. The lock coordinates Add Client
