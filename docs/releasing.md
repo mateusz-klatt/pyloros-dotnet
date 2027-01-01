@@ -38,6 +38,8 @@ Write in the release notes:
 - which version of the package works with this release,
 - that .NET programs bring their own library, so their authors have to replace it, together
   with the SHA-256 that the program expects. To go back, they restore both.
+- that they copy the new library over the old one on Windows and do not move it, see
+  [the rules for Windows](native-loader.md#on-windows).
 
 The package can never have this version. **Release NuGet** refuses a number that has a tag
 or a published release, so the next package gets a higher one.

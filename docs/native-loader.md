@@ -62,6 +62,10 @@ under `C:\Program Files`. `%TEMP%` can have entries for other accounts, so do no
 the library there. A program that unpacks it by itself should give the directory its own
 permission list and not inherit one.
 
+To replace the library, stop the program and copy the new file over the old one. Do not
+move it: a file that is moved on the same drive keeps the permissions of its old
+directory, and `Load` can refuse it.
+
 `Load` also fails if the process has already loaded a library from this path in another
 way.
 
