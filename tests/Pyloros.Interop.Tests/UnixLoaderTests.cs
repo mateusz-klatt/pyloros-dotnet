@@ -181,6 +181,9 @@ public sealed class UnixLoaderTests : IDisposable
 
         Assert.Equal(File.ReadAllBytes(_library), File.ReadAllBytes(absolute));
         Assert.Equal(_library, UnixNativeLibrary.ResolvePath(absolute));
+        // In the given path, two dots are removed before any link is followed.
+        Assert.Equal(Path.Combine(_above, "library"),
+            UnixNativeLibrary.ResolvePath(Path.Combine(_above, "deep", "..", "library")));
         Assert.Equal("/", UnixNativeLibrary.ResolvePath("/"));
     }
 

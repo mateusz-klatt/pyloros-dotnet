@@ -23,8 +23,8 @@ Native AOT.
 
 | System | Archive | Library in it |
 | --- | --- | --- |
-| Linux, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
-| macOS, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
+| Linux with glibc 2.38 or newer, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
+| macOS 15 or newer, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
 | Windows, x64 | `libpyloros_<version>_windows_amd64` | `pyloros.dll` |
 
 The automatic tests run on all five systems. They use the real library on Linux x64, and a

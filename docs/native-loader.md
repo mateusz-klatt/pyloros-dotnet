@@ -23,8 +23,11 @@ After a wrong path or digest, the program can call `Load` again. If something is
 after the library was loaded, for example its version, no later call can use Pyloros in
 this process.
 
-After a success, a second `Load` with the same file and digest does nothing. One with
-another file or another digest fails. The library that is already loaded stays usable.
+After a success, a second `Load` with the same path and digest does nothing. It does not
+read the file again, so an update at this path counts only after a restart. The same file by
+another path works too: on Windows always, on Linux and macOS through a link, but not as a
+hard link. Any other file or digest fails, and the library that is already loaded stays
+usable.
 
 ## On Windows
 
@@ -66,7 +69,9 @@ way.
 
 Before the load:
 
-- **Links.** All of them are followed first. Only the real file is checked and loaded.
+- **Path.** First `.` and `..` are removed from the path as you gave it, so `link/../file`
+  is the file next to the link. Then all links are followed. Only the real file is checked
+  and loaded.
 - **Owner and permissions.** The file and every directory above it, up to `/`, belong to
   `root` or to the account of the program, and neither a group nor others may write to
   them. A directory like `/tmp` is refused, although others cannot delete your files there.
@@ -81,6 +86,9 @@ If one of these fails, or something cannot be read, `Load` throws an
 
 After the load, the path must still lead to the same file. If an update replaces it in that
 moment, no later call can use Pyloros in this process.
+
+On Linux the check uses `statx`, which glibc has since version 2.28. With an older one, `Load`
+throws an `EntryPointNotFoundException`. The released libraries need glibc 2.38 anyway.
 
 Version 1.5.1 and older did not check owners, permissions and access lists. A program that
 worked with them may have to move its library.
@@ -109,8 +117,8 @@ worked with them may have to move its library.
 - macOS can ignore the owners on a volume (`noowners`, usual for external disks). All files
   on it then seem to belong to the current account. Keep the library on another volume.
 - If the program was started with `DYLD_LIBRARY_PATH`, macOS first looks in those
-  directories for a library with the same file name, and loads it without any check. Start
-  the program without this variable.
+  directories for a library with the same file name, and loads it without any check. macOS
+  ignores the variable for some protected programs. Start yours without it.
 - On a network volume the server can have rules of its own, which no check can see.
 - If other code in the process has loaded a library from this very path before, the system
   returns that one, even if the file was replaced since then.
