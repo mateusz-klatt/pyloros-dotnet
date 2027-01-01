@@ -13,8 +13,8 @@ Native AOT.
 
 - **The native library.** It is not in this package. Download the archive for your
   system from the [Pyloros release](https://github.com/mateusz-klatt/pyloros/releases)
-  with the same version as this package. Check it with the signed `checksums.txt` of the
-  release.
+  with the same version as this package, or from a newer one whose release notes name this
+  package. Check it with the signed `checksums.txt` of the release.
 - **A reader.** `pylorosctl serve-proxy` runs on the computer with the NFC reader. Your
   host needs a `remote.conf` and a client certificate. The
   [Pyloros README](https://github.com/mateusz-klatt/pyloros#readme) shows both.
