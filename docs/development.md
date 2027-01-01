@@ -13,18 +13,29 @@ export PYLOROS_TEST_NATIVE_DIR="$PWD/build/native"
 mkdir -p TestResults
 results_dir=$(mktemp -d "$PWD/TestResults/run.XXXXXX")
 dotnet test tests/Pyloros.Interop.Tests/Pyloros.Interop.Tests.csproj \
-  -c Release --filter 'Category=Mock' --logger trx --results-directory "$results_dir" \
+  -c Release --filter 'Category=Mock|Category=Unix' --logger trx --results-directory "$results_dir" \
   --settings tests/Pyloros.Interop.Tests/coverage.runsettings \
   --collect "XPlat Code Coverage"
 ```
+
+The `Unix` tests check who may be able to change the library. They put copies of the fixture
+into `~/.local/share` or `~/Library/Application Support` and remove them again. The ones
+that give a file to another account need `sudo`, so they only run in GitHub Actions.
 
 On Windows, configure the fixture with `cmake -S native -B build/native -A x64`,
 build it with `cmake --build build/native --config Release`, and set
 `PYLOROS_TEST_NATIVE_DIR` to the absolute path of `build/native/Release`.
 
-The Windows x64 CI job also publishes and runs a Native AOT executable against
-the fixture. To repeat that check in PowerShell with the C++ build tools installed,
-run these commands after building the fixture.
+Every CI job also publishes and runs a Native AOT executable against the fixture. To repeat
+that check, run these commands after building the fixture. On Linux and macOS you need a C
+compiler, and `<rid>` is for example `linux-x64` or `osx-arm64`:
+
+```sh
+dotnet publish tests/aot-smoke/Pyloros.AotSmoke.csproj -c Release -r <rid> -o build/aot-smoke
+./build/aot-smoke/Pyloros.AotSmoke "$PYLOROS_TEST_NATIVE_DIR"/libpyloros.*
+```
+
+On Windows, use PowerShell with the C++ build tools installed:
 
 ```powershell
 dotnet publish tests/aot-smoke/Pyloros.AotSmoke.csproj -c Release -r win-x64 -o build/aot-smoke
@@ -34,7 +45,8 @@ if ($LASTEXITCODE -ne 0) { throw "Native AOT smoke test failed" }
 ```
 
 The executable checks the ABI, prompt acknowledgement, early responses and
-handle lifetimes. It uses synthetic data and is excluded from NuGet packages.
+handle lifetimes, and on Linux and macOS also the public loader. It uses synthetic data
+and is excluded from NuGet packages.
 
 The `Mock` tests cover struct sizes and offsets, ABI rejection, and the native
 call sequence with 64-bit identifiers and `SafeHandle` disposal. A verified
@@ -55,17 +67,17 @@ Configure the SonarCloud project for CI-based analysis before enabling the
 workflow.
 
 OpenCover results from a single platform help diagnose gaps in platform-specific
-code. The coverage job combines Linux x64 and Windows x64 reports from
-the same workflow run. A point covered on either system counts once. The
+code. The coverage job combines the reports of Linux x64, macOS ARM64 and Windows x64 from
+the same workflow run. A point covered on any of them counts once. The
 reports must describe the same managed module and the same sequence and
 branch points. The job checks the combined report against the baseline of
 93/95 sequence points and 8/10 branches. Sonar verifies and imports that
 same report. To reproduce the check from the repository root on Linux,
-download the two interop artifacts for the checked-out revision and run
+download the three interop artifacts for the checked-out revision and run
 the following commands with a fresh results directory.
 
 ```sh
-python3 scripts/merge_coverage.py linux/*/coverage.opencover.xml \
+python3 scripts/merge_coverage.py linux/*/coverage.opencover.xml macos/*/coverage.opencover.xml \
   windows/*/coverage.opencover.xml combined/merged/coverage.opencover.xml
 python3 scripts/check_coverage.py combined
 ```

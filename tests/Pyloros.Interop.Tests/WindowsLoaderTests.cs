@@ -5,6 +5,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using Xunit;
+using static Pyloros.Interop.Tests.LoaderProbe;
 
 namespace Pyloros.Interop.Tests;
 
@@ -378,21 +379,4 @@ internal static class WindowsLoaderProbe
         var error = Assert.Throws<IOException>(action);
         Assert.Equal(unchecked((int)0x80070000) | windowsError, error.HResult);
     }
-
-    private static void UseLibrary(string library)
-    {
-        Assert.Equal(Native.RequiredAbi, Native.AbiVersion());
-        using (PylorosClient.FromConfig(ConfigFor(library)))
-        {
-        }
-    }
-
-    // A failure after the module was loaded would be the inner exception here.
-    private static void AssertNothingLoaded(string library)
-    {
-        var error = Assert.Throws<InvalidOperationException>(() => PylorosClient.FromConfig(ConfigFor(library)));
-        Assert.Null(error.InnerException);
-    }
-
-    private static string ConfigFor(string library) => Path.Combine(Path.GetDirectoryName(library)!, "fixture");
 }

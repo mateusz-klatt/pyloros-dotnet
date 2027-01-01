@@ -8,8 +8,9 @@ prompt. It reports verification, refusal, cancellation, and timeout separately.
 Use .NET 10, Python 3 with TLS 1.3, OpenSSL, and libpyloros from the
 [v1.5.1 release](https://github.com/mateusz-klatt/pyloros/releases/tag/v1.5.1).
 Put Python and OpenSSL on `PATH`. Check the downloaded archive against the
-signed `checksums.txt`, extract the library to a trusted install directory, and
-use the SHA-256 of the extracted file.
+signed `checksums.txt`, extract the library to a
+[directory that nobody else can change](../../docs/native-loader.md#where-to-put-the-library),
+and use the SHA-256 of the extracted file.
 
 ```sh
 dotnet run --project examples/RemoteAuthDemo -c Release -- --demo <libpyloros> <sha256>
