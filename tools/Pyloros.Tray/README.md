@@ -202,12 +202,17 @@ keep its old ones.
 
 Do not open the `ca` folder in File Explorer. Its **Continue** button
 [permanently gives your account full control](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/dont-have-permission-access-folder)
-of the folder. Any program that you run could then read the CA key, and
-**Add Client...** refuses to run. To take the access away again, run this in
-PowerShell as administrator:
+of the folder and its files. Any program that you run could then read the CA key,
+and **Add Client...** refuses to run.
+
+To check, run the first command in PowerShell as administrator. For the folder
+and for each file it should list only SYSTEM and Administrators. If it lists
+another account, put that name into the second command, and then run the first
+one again:
 
 ```powershell
-icacls "$env:ProgramData\Pyloros\ca" /remove:g "$env:USERDOMAIN\$env:USERNAME"
+icacls "$env:ProgramData\Pyloros\ca" /t
+icacls "$env:ProgramData\Pyloros\ca" /remove:g 'COMPUTER\account' /t
 ```
 
 **Add Client...** refuses to run if other accounts can change these files or read
