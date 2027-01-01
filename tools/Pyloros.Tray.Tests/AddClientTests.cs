@@ -191,13 +191,31 @@ public sealed class AddClientTests : IDisposable
         Assert.Equal(File.ReadAllText(_paths.CaCertificate), File.ReadAllText(Path.Combine(folder, "ca.pem")));
         Assert.Equal($"{before}allow_client = {Fingerprint} host-b\n", File.ReadAllText(_paths.Config));
         AssertNoLeftovers();
+        AssertPrivate(new FileInfo(Path.Combine(folder, "client.key")).GetAccessControl());
+    }
 
-        IEnumerable<IdentityReference> accounts = new FileInfo(Path.Combine(folder, "client.key")).GetAccessControl()
-            .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
-            .Select(rule => rule.IdentityReference);
-        Assert.Equal(
-            new HashSet<IdentityReference> { Me, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) },
-            accounts.ToHashSet());
+    [Fact]
+    public void SuggestedFolderIsNotInDocuments() =>
+        OperationBindingTests.RunOnStaThread(() =>
+        {
+            using var dialog = new AddClientDialog();
+            Assert.Equal(
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pyloros", "clients"),
+                dialog.Folder);
+        });
+
+    [Fact]
+    public async Task MissingParentFoldersAreCreatedAndArePrivateToo()
+    {
+        WriteProxyFiles();
+        string parent = Path.Combine(_output, "Pyloros", "clients");
+        string folder = await AddAsync(new FakeCtl(), "host-b", parent);
+
+        Assert.Equal(Path.Combine(parent, "pyloros-host-b"), folder);
+        Assert.Equal("key host-b", File.ReadAllText(Path.Combine(folder, "client.key")));
+        AssertPrivate(new DirectoryInfo(parent).GetAccessControl());
+        AssertPrivate(new DirectoryInfo(Path.GetDirectoryName(parent)!).GetAccessControl());
     }
 
     [Fact]
@@ -510,7 +528,7 @@ public sealed class AddClientTests : IDisposable
         Assert.False(ctl.Issued);
     }
 
-    private async Task<string> AddAsync(IPylorosCtl ctl, string name)
+    private async Task<string> AddAsync(IPylorosCtl ctl, string name, string? parent = null)
     {
         string pipeName = $"pyloros-test-{Guid.NewGuid():N}";
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -526,7 +544,7 @@ public sealed class AddClientTests : IDisposable
         try
         {
             await server.WaitForConnectionAsync(timeout.Token);
-            return await new ClientReceiver(_paths, ctl).ReceiveAsync(server, name, _output, timeout.Token);
+            return await new ClientReceiver(_paths, ctl).ReceiveAsync(server, name, parent ?? _output, timeout.Token);
         }
         finally
         {
@@ -561,6 +579,12 @@ public sealed class AddClientTests : IDisposable
             ["ca.key", "ca.pem"],
             Directory.GetFileSystemEntries(_paths.CaDirectory).Select(path => Path.GetFileName(path)).Order());
     }
+
+    private static void AssertPrivate(FileSystemSecurity security) =>
+        Assert.Equal(
+            new HashSet<IdentityReference> { Me, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) },
+            security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+                .Select(rule => rule.IdentityReference).ToHashSet());
 
     private static string CreateCa()
     {

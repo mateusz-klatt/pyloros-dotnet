@@ -19,7 +19,7 @@ internal sealed class AddClientDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(440, 218);
+        ClientSize = new Size(440, 236);
 
         var nameLabel = new Label
         {
@@ -44,30 +44,33 @@ internal sealed class AddClientDialog : Form
             Location = new Point(16, 92),
             Size = new Size(312, 24),
             ReadOnly = true,
-            Text = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            // Not Documents: OneDrive can back that folder up, and then it uploads the private key.
+            Text = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pyloros", "clients"),
         };
         var browse = new Button { Text = "&Browse...", Location = new Point(336, 90), Size = new Size(88, 28) };
         browse.Click += (_, _) => Browse();
         var note = new Label
         {
             Text = "Windows will ask for administrator rights. The files include a private key: "
-                + "move them to the client, then delete them here.",
+                + "do not choose a folder that OneDrive or another cloud program synchronizes. "
+                + "Move the files to the client, then delete them here.",
             Location = new Point(16, 128),
-            Size = new Size(408, 36),
+            Size = new Size(408, 54),
         };
         _add = new Button
         {
             Text = "&Add client",
             DialogResult = DialogResult.OK,
             Enabled = false,
-            Location = new Point(224, 176),
+            Location = new Point(224, 194),
             Size = new Size(96, 30),
         };
         var cancel = new Button
         {
             Text = "Cancel",
             DialogResult = DialogResult.Cancel,
-            Location = new Point(328, 176),
+            Location = new Point(328, 194),
             Size = new Size(96, 30),
         };
         _name.TextChanged += (_, _) => UpdateAddButton();
@@ -83,7 +86,11 @@ internal sealed class AddClientDialog : Form
 
     private void Browse()
     {
-        using var dialog = new FolderBrowserDialog { SelectedPath = _folder.Text };
+        // The suggested folder may not exist yet, and the dialog would refuse its path.
+        using var dialog = new FolderBrowserDialog
+        {
+            SelectedPath = Directory.Exists(Folder) ? Folder : string.Empty,
+        };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             _folder.Text = dialog.SelectedPath;
         UpdateAddButton();

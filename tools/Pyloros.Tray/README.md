@@ -147,6 +147,13 @@ over a channel you trust, then delete the folder. Until then, any program runnin
 under your account can read the key. The certificate is valid for 365 days. The
 tray restarts the proxy after any open request has ended.
 
+The new folder goes into `%LOCALAPPDATA%\Pyloros\clients`, which the tray creates
+when it is needed. Explorer hides `AppData`, so paste the path into its address
+bar. **Browse...** selects another place. Do not choose a folder that OneDrive or
+another cloud program synchronizes, because it would upload the private key. With
+OneDrive folder backup, that includes Documents, Pictures and the desktop. The
+tray does not check this.
+
 If the proxy rejects the proposed configuration or the client files cannot be
 saved, the helper leaves `proxy.conf` alone. It also checks for edits made
 during approval and before replacing the file. The lock coordinates Add Client
@@ -192,6 +199,21 @@ icacls "$data\ca" /setowner '*S-1-5-32-544'
 Only then copy the files from the table into them, from the same window. Copy
 instead of moving: a copied file gets the folder's permissions, a moved file can
 keep its old ones.
+
+Do not open the `ca` folder in File Explorer. Its **Continue** button
+[permanently gives your account full control](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/dont-have-permission-access-folder)
+of the folder and its files. Any program that you run could then read the CA key,
+and **Add Client...** refuses to run.
+
+To check, run the first command in PowerShell as administrator. For the folder
+and for each file it should list only SYSTEM and Administrators. If it lists
+another account, put that name into the second command, and then run the first
+one again:
+
+```powershell
+icacls "$env:ProgramData\Pyloros\ca" /t
+icacls "$env:ProgramData\Pyloros\ca" /remove:g 'COMPUTER\account' /t
+```
 
 **Add Client...** refuses to run if other accounts can change these files or read
 the `ca` folder. It works only in a tray installed by the installer and with the
