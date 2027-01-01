@@ -8,6 +8,8 @@ namespace Pyloros.Interop.Tests;
 [Trait("Category", "Mock")]
 public sealed class LoaderProcessTests
 {
+    internal static readonly string OutputDirectory = Path.GetDirectoryName(typeof(LoaderProcessTests).Assembly.Location)!;
+
     private delegate void LoadLibraryDelegate(string libraryPath, ReadOnlySpan<byte> expectedSha256);
 
     [Fact]
@@ -61,19 +63,23 @@ public sealed class LoaderProcessTests
         }
     }
 
-    internal static async Task RunProbe(string scenario, string library, string secondLibrary)
-    {
-        var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+    internal static Task RunProbe(string scenario, string library, string secondLibrary) =>
         // The child runs the same test and SDK assemblies that Coverlet has instrumented.
-        startInfo.ArgumentList.Add(typeof(LoaderProcessTests).Assembly.Location);
+        RunProbe(new ProcessStartInfo(), OutputDirectory, scenario, library, secondLibrary);
+
+    /// <param name="startInfo">Says under which account the child runs. The rest is set here.</param>
+    /// <param name="program">The directory with the test and SDK assemblies.</param>
+    internal static async Task RunProbe(ProcessStartInfo startInfo, string program, string scenario,
+        string library, string secondLibrary)
+    {
+        startInfo.FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        startInfo.UseShellExecute = false;
+        startInfo.RedirectStandardOutput = true;
+        startInfo.RedirectStandardError = true;
+        startInfo.ArgumentList.Add(Path.Combine(program, Path.GetFileName(typeof(LoaderProcessTests).Assembly.Location)));
         startInfo.ArgumentList.Add("--loader-probe");
         startInfo.ArgumentList.Add(scenario);
-        startInfo.ArgumentList.Add(typeof(PylorosNativeLibrary).Assembly.Location);
+        startInfo.ArgumentList.Add(Path.Combine(program, Path.GetFileName(typeof(PylorosNativeLibrary).Assembly.Location)));
         startInfo.ArgumentList.Add(library);
         startInfo.ArgumentList.Add(secondLibrary);
 
