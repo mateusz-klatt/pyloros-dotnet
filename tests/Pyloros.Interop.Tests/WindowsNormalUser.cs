@@ -56,13 +56,14 @@ internal sealed class WindowsNormalUser : IDisposable
 
     internal string Name { get; } = "pyloros-" + RandomNumberGenerator.GetHexString(8, lowercase: true);
 
-    internal Task RunProbe(string scenario, string library) => LoaderProcessTests.RunProbe(new ProcessStartInfo
-    {
-        UserName = Name,
-        Domain = ".", // this computer
-        PasswordInClearText = _password,
-        WorkingDirectory = _program,
-    }, _program, scenario, library, _original);
+    internal Task RunProbe(string scenario, string library) =>
+        LoaderProcessTests.RunProbe(scenario, library, _original, new ProcessStartInfo
+        {
+            UserName = Name,
+            Domain = ".", // this computer
+            PasswordInClearText = _password,
+            WorkingDirectory = _program,
+        });
 
     public void Dispose() => WindowsAccessTests.RunSystemTool("net.exe", ["user", Name, "/delete"]);
 }

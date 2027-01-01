@@ -63,15 +63,13 @@ public sealed class LoaderProcessTests
         }
     }
 
-    internal static Task RunProbe(string scenario, string library, string secondLibrary) =>
-        // The child runs the same test and SDK assemblies that Coverlet has instrumented.
-        RunProbe(new ProcessStartInfo(), OutputDirectory, scenario, library, secondLibrary);
-
-    /// <param name="startInfo">Says under which account the child runs. The rest is set here.</param>
-    /// <param name="program">The directory with the test and SDK assemblies.</param>
-    internal static async Task RunProbe(ProcessStartInfo startInfo, string program, string scenario,
-        string library, string secondLibrary)
+    /// <param name="account">Another account that runs the child, and as working directory its copy of the assemblies.</param>
+    internal static async Task RunProbe(string scenario, string library, string secondLibrary,
+        ProcessStartInfo? account = null)
     {
+        // By default the child runs the same test and SDK assemblies that Coverlet has instrumented.
+        string program = account?.WorkingDirectory ?? OutputDirectory;
+        ProcessStartInfo startInfo = account ?? new ProcessStartInfo();
         startInfo.FileName = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
         startInfo.UseShellExecute = false;
         startInfo.RedirectStandardOutput = true;
