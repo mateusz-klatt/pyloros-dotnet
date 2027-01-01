@@ -29,9 +29,9 @@ newer OpenSSL. Then release the tray alone:
    release. Without this test, do not say that they work together.
 3. Run **Release Windows tray**. All of its checks are the same as in a common release.
 4. Publish the draft when it has two files, the installer and its `.sha256`.
-5. The README inside the published package still names the older Pyloros release. When the
-   new one is published and checked, add a line at the top of the older one that sends
-   people to the new files.
+5. The README inside the published package cannot be changed and still leads to the older
+   Pyloros release. When the new release is published and checked, edit the release notes of
+   the older one on GitHub: the first line sends people to the new files.
 
 Write in the release notes:
 
