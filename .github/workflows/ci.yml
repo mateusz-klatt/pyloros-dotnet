@@ -69,7 +69,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mateusz-klatt/pyloros
-          ref: 83fe034454cb8a6331d3d627838944b78543502663a4b5a2f6432472b25adbb5 # v1.5.0
+          ref: a15ac605f8dc2e530f0444a0ff2a2cf06cbe3d0ad090abff1728358f632a5751 # v1.5.1
           path: build/core-source
           persist-credentials: false
 
@@ -149,7 +149,7 @@ jobs:
           python3 -B scripts/verify_nuget_package.py \
             --repo . \
             --dir "$out_dir" \
-            --version 1.5.0
+            --version 1.5.1
 
   coverage:
     name: Combined Linux and Windows coverage
