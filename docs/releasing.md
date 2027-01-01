@@ -24,10 +24,14 @@ newer OpenSSL. Then release the tray alone:
 
 1. Look at everything that has changed in the tray since its last release. The workflow
    always builds the head of `master`.
-2. Test the newest package from NuGet.org with the real library of the new Pyloros release.
-   Without this test, do not say that they work together.
+2. Choose the published package that this release is for, such as 1.5.1 for version 1.5.2.
+   Test exactly that package from NuGet.org with the real library of the new Pyloros
+   release. Without this test, do not say that they work together.
 3. Run **Release Windows tray**. All of its checks are the same as in a common release.
 4. Publish the draft when it has two files, the installer and its `.sha256`.
+5. The README inside the published package still names the older Pyloros release. When the
+   new one is published and checked, add a line at the top of the older one that sends
+   people to the new files.
 
 Write in the release notes:
 
