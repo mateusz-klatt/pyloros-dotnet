@@ -16,4 +16,9 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <PackageReference Include="coverlet.collector" Version="10.1.1" PrivateAssets="all" />
   </ItemGroup>
+  <!-- Coverlet changes the SDK assembly next to the tests. Keep the original for WindowsNormalUser. -->
+  <Target Name="KeepOriginalSdk" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="@(ReferencePath)" Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference'"
+          DestinationFolder="$(OutDir)original" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
