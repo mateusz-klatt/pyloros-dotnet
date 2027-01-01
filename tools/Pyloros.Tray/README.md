@@ -86,8 +86,10 @@ for a token. While a UAC prompt or the Ctrl+Alt+Del screen covers the desktop,
 the tray does not acknowledge the request. It checks again twice a second until
 the request expires. If such a screen appears after the acknowledgment, the tray
 rejects the request, because the proxy cannot take an acknowledgment back.
-Closing the dialog rejects the request. The tray stops its child proxy if the
-event stream ends unexpectedly or contains invalid data.
+If UAC prompts are set to appear without dimming the desktop, such a prompt is an
+ordinary window and the tray does not notice it. Closing the dialog rejects the
+request. The tray stops its child proxy if the event stream ends unexpectedly or
+contains invalid data.
 
 ## Windows package
 

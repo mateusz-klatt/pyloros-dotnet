@@ -71,6 +71,23 @@ public sealed class TrayCoreTests
             """{"type":"busy","client":"other-host"}""", out ProxyEvent? busy));
         Assert.Equal(ProxyEventKind.Busy, busy!.Kind);
 
+        // The proxy allows names of up to 64 characters in proxy.conf.
+        string longest = new('a', 64);
+        foreach (string line in new[]
+        {
+            """{"type":"requested","id":7,"client":"NAME","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}""",
+            """{"type":"approved","id":7,"client":"NAME"}""",
+            """{"type":"failed","id":7,"client":"NAME"}""",
+            """{"type":"busy","client":"NAME"}""",
+        })
+        {
+            Assert.True(TrayProtocol.TryParseEvent(
+                line.Replace("NAME", longest, StringComparison.Ordinal), out ProxyEvent? named));
+            Assert.Equal(longest, named!.ClientHost);
+            Assert.False(TrayProtocol.TryParseEvent(
+                line.Replace("NAME", longest + "a", StringComparison.Ordinal), out _));
+        }
+
         // Malformed / invalid inputs must be rejected safely.
         string[] invalid =
         [

@@ -222,8 +222,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// </summary>
     private async Task<bool> WaitForOpenRequestAsync()
     {
+        var timer = Stopwatch.StartNew();
+        bool told = false;
         while (!_disposed && (_approvalDialog is not null || _supervisor.GetState().ActiveApproval is not null))
+        {
+            if (!told && timer.Elapsed > TimeSpan.FromSeconds(3))
+            {
+                told = true;
+                _notifyIcon.ShowBalloonTip(
+                    5000, "Pyloros Proxy", "Add Client continues when no request is open.", ToolTipIcon.Info);
+            }
             await Task.Delay(250);
+        }
         return !_disposed;
     }
 
@@ -405,7 +415,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     /// <summary>
     /// Runs when a dialog is shown and with every tick of its countdown, and returns whether the dialog
-    /// has been acknowledged. Nobody can see it while Windows displays another desktop. Before the
+    /// has been acknowledged. A request that is already over counts as acknowledged, although nothing is
+    /// sent for it. Nobody can see the dialog while Windows displays another desktop. Before the
     /// acknowledgment the proxy does not poll for a token, so the next tick tries again. The proxy cannot
     /// take an acknowledgment back, so after it the request is rejected.
     /// </summary>

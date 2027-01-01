@@ -93,14 +93,12 @@ public sealed class ApprovalDialogTests
         });
     }
 
-    [Theory]
-    [InlineData(ProxyConfigText.MaxClientNameLength)]
-    [InlineData(253)] // The longest name that the tray accepts from the proxy.
-    public void LongClientNamesFitInTheFontOfTheOtherValues(int length)
+    [Fact]
+    public void LongestClientNameFitsInTheFontOfTheOtherValues()
     {
         OperationBindingTests.RunOnStaThread(() =>
         {
-            string host = new('W', length);
+            string host = new('W', ProxyConfigText.MaxClientNameLength);
             ActiveApproval approval = RunningStateMachine().HandleEvent(Requested with { ClientHost = host }).ActiveApproval!;
             using var dialog = new ApprovalDialog(approval, () => { });
             dialog.PerformLayout();

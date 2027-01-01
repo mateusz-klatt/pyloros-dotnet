@@ -179,7 +179,7 @@ public static class TrayProtocol
         if (HasDuplicateProperty(root))
             return false;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client)
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client)
             || !TryGetNonEmptyString(root, "code", 9, out string? code)
             || !IsValidComparisonCode(code)
             || !TryGetPositiveInt64(root, "remaining_ms", out long remainingMs)
@@ -340,7 +340,7 @@ public static class TrayProtocol
     {
         proxyEvent = null;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client))
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
         {
             return false;
         }
@@ -352,7 +352,7 @@ public static class TrayProtocol
     {
         proxyEvent = null;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client))
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
         {
             return false;
         }
@@ -369,7 +369,7 @@ public static class TrayProtocol
     private static bool TryParseBusy(JsonElement root, out ProxyEvent? proxyEvent)
     {
         proxyEvent = null;
-        if (!TryGetNonEmptyString(root, "client", 253, out string? client))
+        if (!TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
             return false;
         proxyEvent = new ProxyEvent(ProxyEventKind.Busy, ClientHost: client);
         return true;
