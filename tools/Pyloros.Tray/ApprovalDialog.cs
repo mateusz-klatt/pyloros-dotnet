@@ -1,15 +1,18 @@
+using System.Runtime.InteropServices;
 using Pyloros.Tray.Core;
 
 namespace Pyloros.Tray;
 
-internal sealed class ApprovalDialog : Form
+internal sealed partial class ApprovalDialog : Form
 {
+    private const int WmEnable = 0x000A;
     private const int ContentWidth = 488;
     private const int OperationValueMaxWidth = 376;
 
     private readonly int _protocol;
     private readonly string? _expectedOperationDigest;
     private readonly Font _boldFont;
+    private readonly Font _clientFont;
     private readonly Font _valueFont;
     private readonly Font _codeFont;
     private readonly Label _clientLabel;
@@ -36,7 +39,8 @@ internal sealed class ApprovalDialog : Form
         _onReject = onReject;
         _expiresAtUtc = approval.ExpiresAtUtc;
 
-        _boldFont = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        _boldFont = new Font(Font, FontStyle.Bold);
+        _clientFont = new Font("Consolas", 9.5f, FontStyle.Bold);
         _valueFont = new Font("Consolas", 9.5f, FontStyle.Regular);
         _codeFont = new Font("Consolas", 24f, FontStyle.Bold);
 
@@ -74,16 +78,33 @@ internal sealed class ApprovalDialog : Form
         };
         layout.Controls.Add(header);
 
-        _clientLabel = new Label
+        // A long name moves to a line of its own, so that it is not cut in two.
+        var clientPanel = new FlowLayoutPanel
         {
-            Text = $"Approval request from {approval.ClientHost}",
-            Font = _boldFont,
-            UseMnemonic = false,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MaximumSize = new Size(ContentWidth, 0),
             Margin = new Padding(0, 0, 0, 8),
         };
-        layout.Controls.Add(_clientLabel);
+        var clientCaption = new Label
+        {
+            Text = "Approval request from",
+            Font = _boldFont,
+            UseMnemonic = false,
+            AutoSize = true,
+            Margin = Padding.Empty,
+        };
+        _clientLabel = new Label
+        {
+            Text = approval.ClientHost,
+            Font = _clientFont,
+            UseMnemonic = false,
+            AutoSize = true,
+            MaximumSize = new Size(ContentWidth, 0),
+            Margin = Padding.Empty,
+        };
+        clientPanel.Controls.AddRange([clientCaption, _clientLabel]);
+        layout.Controls.Add(clientPanel);
 
         if (approval.Protocol == 4 && approval.Operation is { } op)
         {
@@ -185,6 +206,13 @@ internal sealed class ApprovalDialog : Form
         UpdateCountdown();
     }
 
+    /// <summary>Raised twice a second while the dialog is open.</summary>
+    public event EventHandler? CountdownTick
+    {
+        add => _countdownTimer.Tick += value;
+        remove => _countdownTimer.Tick -= value;
+    }
+
     internal string DisplayedClientText => _clientLabel.Text;
     internal string? DisplayedOperationNotice => _operationNoticeLabel?.Text;
     internal string? DisplayedService => _serviceValueLabel?.Text;
@@ -245,6 +273,14 @@ internal sealed class ApprovalDialog : Form
         base.OnFormClosing(e);
     }
 
+    // A modal dialog disables all open windows of the tray. This one must still take a Reject.
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == WmEnable && m.WParam == 0)
+            EnableWindow(Handle, enable: true);
+    }
+
     private void ClearDisplayedFields()
     {
         _codeLabel.Text = string.Empty;
@@ -268,6 +304,7 @@ internal sealed class ApprovalDialog : Form
             _countdownTimer.Stop();
             _countdownTimer.Dispose();
             _boldFont.Dispose();
+            _clientFont.Dispose();
             _valueFont.Dispose();
             _codeFont.Dispose();
         }
@@ -306,4 +343,9 @@ internal sealed class ApprovalDialog : Form
         int seconds = Math.Max(0, (int)Math.Ceiling((_expiresAtUtc - DateTimeOffset.UtcNow).TotalSeconds));
         _countdownLabel.Text = seconds > 0 ? $"Time remaining: {seconds}s" : "Expiring...";
     }
+
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnableWindow(nint window, [MarshalAs(UnmanagedType.Bool)] bool enable);
 }

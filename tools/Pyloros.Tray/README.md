@@ -82,8 +82,12 @@ For protocol 2 and 3 requests, the dialog shows
 
 The tray acknowledges a request after rendering its dialog in an active, unlocked
 Windows session. The proxy waits for the matching acknowledgment before polling
-for a token. Closing the dialog rejects the request. The tray stops its child
-proxy if the event stream ends unexpectedly or contains invalid data.
+for a token. While a UAC prompt or the Ctrl+Alt+Del screen covers the desktop,
+the tray does not acknowledge the request. It checks again twice a second until
+the request expires. If such a screen appears after the acknowledgment, the tray
+rejects the request, because the proxy cannot take an acknowledgment back.
+Closing the dialog rejects the request. The tray stops its child proxy if the
+event stream ends unexpectedly or contains invalid data.
 
 ## Windows package
 

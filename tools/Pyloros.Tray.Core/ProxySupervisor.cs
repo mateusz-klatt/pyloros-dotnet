@@ -115,6 +115,11 @@ public sealed class ProxySupervisor : IDisposable
             ? _stateMachine.RejectRequest(request.RequestId)
             : _stateMachine.GetState());
 
+    public void RejectHiddenRequest(ActiveApproval request) => ApplyTransition(() =>
+        ReferenceEquals(_stateMachine.ActiveApproval, request)
+            ? _stateMachine.RejectHiddenRequest(request.RequestId)
+            : _stateMachine.GetState());
+
     public void RejectUncheckedOperation(ActiveApproval request) => ApplyTransition(() =>
         ReferenceEquals(_stateMachine.ActiveApproval, request)
             ? _stateMachine.RejectUncheckedOperation(request.RequestId)

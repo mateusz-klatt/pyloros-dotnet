@@ -211,6 +211,72 @@ public sealed class TrayCoreTests
         Assert.False(next.WaitsForAnotherTap);
     }
 
+    // The proxy frees its slot before it writes the final event, so the next request can overtake it.
+    [Theory]
+    [InlineData(ProxyEventKind.Approved)]
+    [InlineData(ProxyEventKind.Rejected)]
+    [InlineData(ProxyEventKind.Expired)]
+    [InlineData(ProxyEventKind.Failed)]
+    public void NextRequestReplacesTheFinishedOne(ProxyEventKind final)
+    {
+        var sm = new TrayStateMachine();
+        sm.MarkStarting();
+        sm.OnSessionUnlocked();
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+        var requested = new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 1, ClientHost: "workstation-1",
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000, Protocol: 3);
+        sm.HandleEvent(requested);
+        Assert.Equal(TrayCommand.Displayed(1), sm.AcknowledgeDisplayed(1, null, out _));
+        Assert.True(sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.TapAgain, RequestId: 1, ClientHost: "workstation-1")).WaitsForAnotherTap);
+
+        StateTransition next = sm.HandleEvent(requested with { RequestId = 2, ClientHost = "workstation-2" });
+        Assert.Null(next.OutgoingCommand);
+        Assert.Equal("workstation-2", next.ActiveApproval?.ClientHost);
+        Assert.False(next.WaitsForAnotherTap);
+
+        // The late event is recorded, but it does not touch the new request.
+        StateTransition late = sm.HandleEvent(new ProxyEvent(final, RequestId: 1, ClientHost: "workstation-1"));
+        Assert.Same(next.ActiveApproval, late.ActiveApproval);
+        Assert.Equal(
+            ["Approval requested by workstation-2.", $"{final} for workstation-1."],
+            sm.GetRecentActivity().TakeLast(2).Select(entry => entry.Summary));
+        Assert.Null(sm.AcknowledgeDisplayed(1, null, out _));
+        Assert.Equal(TrayCommand.Displayed(2), sm.AcknowledgeDisplayed(2, null, out _));
+
+        // A request that is refused at once ends the previous one too.
+        StateTransition refused = sm.HandleEvent(requested with { RequestId = 3, OperationCheckFailed = true });
+        Assert.Equal(TrayCommand.Reject(3), refused.OutgoingCommand);
+        Assert.Null(refused.ActiveApproval);
+    }
+
+    [Fact]
+    public void CoveredRequestIsRejectedWithoutLockingTheSession()
+    {
+        var sm = new TrayStateMachine();
+        sm.MarkStarting();
+        sm.OnSessionUnlocked();
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "127.0.0.1:8443"));
+        var requested = new ProxyEvent(
+            ProxyEventKind.Requested, RequestId: 5, ClientHost: "holzera",
+            ComparisonCode: "ABCD-EFGH", RemainingMs: 15000, Protocol: 3);
+        ActiveApproval approval = sm.HandleEvent(requested).ActiveApproval!;
+
+        Assert.Null(sm.RejectHiddenRequest(4).OutgoingCommand);
+        Assert.Same(approval, sm.ActiveApproval);
+
+        StateTransition rejected = sm.RejectHiddenRequest(5);
+        Assert.Equal(TrayCommand.Reject(5), rejected.OutgoingCommand);
+        Assert.Null(rejected.ActiveApproval);
+        Assert.Equal("Request from holzera rejected: a Windows security screen covered it.", rejected.UserNotice);
+        Assert.Equal(rejected.UserNotice, sm.GetRecentActivity()[^1].Summary);
+
+        // No unlock event follows a UAC prompt, so the next request must work without one.
+        Assert.False(rejected.SessionLocked);
+        Assert.NotNull(sm.HandleEvent(requested with { RequestId = 6 }).ActiveApproval);
+    }
+
     [Fact]
     public void RecentActivityFormatsNewestFirstWithTimesAndExcludesSecrets()
     {

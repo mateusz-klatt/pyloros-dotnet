@@ -147,6 +147,19 @@ public sealed class TrayStateMachine
         return Snapshot(TrayCommand.Reject(active.RequestId));
     }
 
+    /// <summary>Rejects a request whose dialog Windows covered, for example with a UAC prompt.</summary>
+    public StateTransition RejectHiddenRequest(ulong requestId)
+    {
+        if (_activeApproval is not { } active || active.RequestId != requestId)
+            return Snapshot(null);
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
+        string notice = $"Request from {active.ClientHost} rejected: a Windows security screen covered it.";
+        Record(notice);
+        return Snapshot(TrayCommand.Reject(active.RequestId), userNotice: notice);
+    }
+
     public StateTransition RejectUncheckedOperation(ulong requestId)
     {
         if (_activeApproval is not { } active || active.RequestId != requestId)
@@ -202,8 +215,13 @@ public sealed class TrayStateMachine
                 return Snapshot(null);
 
             case ProxyEventKind.Requested:
-                if (_status != ProxyStatus.Running || _activeApproval is not null)
+                if (_status != ProxyStatus.Running)
                     return Snapshot(TrayCommand.Reject(proxyEvent.RequestId));
+                // The proxy serves one request at a time. A new one means that the previous one is over,
+                // even if its final event is still on the way.
+                _activeApproval = null;
+                _displayedRequestId = 0;
+                _waitsForAnotherTap = false;
                 if (!TryValidateRequestedOperation(proxyEvent, out PamOperation? operation, out string? verifiedDigest))
                 {
                     string notice = FormatOperationCheckFailedNotice(proxyEvent.ClientHost!);
@@ -223,7 +241,6 @@ public sealed class TrayStateMachine
                     proxyEvent.Protocol,
                     operation,
                     verifiedDigest);
-                _waitsForAnotherTap = false;
                 // Omit operation fields from recent activity history.
                 Record($"Approval requested by {proxyEvent.ClientHost}.");
                 return Snapshot(null);

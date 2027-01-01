@@ -8,6 +8,7 @@ internal static partial class SessionAccess
     private const int SessionInfoEx = 25;
     private const int Active = 0;
     private const int Unlocked = 1;
+    private const int UserObjectReceivesInput = 6; // UOI_IO
 
     // WTSINFOEXW.Level is followed by the union on an 8-byte boundary.
     // The WTSINFOEX_LEVEL1_W prefix is SessionId, SessionState, SessionFlags.
@@ -35,6 +36,15 @@ internal static partial class SessionAccess
         }
     }
 
+    /// <summary>
+    /// False while Windows displays another desktop: for a UAC prompt, Ctrl+Alt+Del or the lock screen.
+    /// The windows on this one still count as visible then, but nobody can see them.
+    /// </summary>
+    internal static bool IsOnInputDesktop() =>
+        GetUserObjectInformation(
+            GetThreadDesktop(GetCurrentThreadId()), UserObjectReceivesInput, out int receivesInput, sizeof(int), 0)
+        && receivesInput != 0;
+
     [LibraryImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -44,4 +54,18 @@ internal static partial class SessionAccess
     [LibraryImport("wtsapi32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial void WTSFreeMemory(nint buffer);
+
+    [LibraryImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint GetCurrentThreadId();
+
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint GetThreadDesktop(uint threadId);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetUserObjectInformationW")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetUserObjectInformation(
+        nint userObject, int index, out int information, int length, nint neededLength);
 }

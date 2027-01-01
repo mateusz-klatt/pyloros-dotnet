@@ -21,11 +21,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ProxyLaunchOptions _launchOptions;
     private readonly string _trayExecutablePath;
     private readonly string? _explicitConfigArg;
+    private readonly bool _allowAddClient;
     private readonly Icon _runningIcon;
     private readonly Icon _approvalIcon;
     private readonly Icon _stoppedIcon;
     private ApprovalDialog? _approvalDialog;
     private ActiveApproval? _dialogApproval;
+    private bool _addingClient;
     private volatile bool _disposed;
 
     public TrayApplicationContext(
@@ -38,6 +40,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _launchOptions = launchOptions;
         _trayExecutablePath = trayExecutablePath;
         _explicitConfigArg = explicitConfigArg;
+        _allowAddClient = allowAddClient;
 
         _ = _uiMarshaler.Handle;
 
@@ -173,16 +176,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private async Task AddClientAsync()
     {
         using var dialog = new AddClientDialog();
-        _addClientItem.Enabled = false;
+        _addingClient = true;
+        UpdateAddClientItem();
         try
         {
-            if (dialog.ShowDialog() != DialogResult.OK)
+            if (!await WaitForOpenRequestAsync() || dialog.ShowDialog() != DialogResult.OK)
+                return;
+            // A request can arrive while the dialog is open. The UAC prompt would cover it.
+            if (!await WaitForOpenRequestAsync())
                 return;
             string? folder = await AddClientHelper.AddAsync(dialog.ClientName, dialog.Folder);
             if (folder is null)
                 return;
             bool ready = await RestartAfterApprovalAsync();
-            if (_disposed)
+            if (!await WaitForOpenRequestAsync())
                 return;
             string status = ready
                 ? "The proxy reloaded the configuration and is ready."
@@ -194,21 +201,35 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            if (!_disposed)
+            if (await WaitForOpenRequestAsync())
                 MessageBox.Show(ex.Message, "Pyloros", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
+            _addingClient = false;
             if (!_disposed)
-                _addClientItem.Enabled = true;
+                UpdateAddClientItem();
         }
+    }
+
+    // The boxes of Add Client would keep the person from answering an open request.
+    private void UpdateAddClientItem() =>
+        _addClientItem.Enabled = _allowAddClient && !_addingClient && _supervisor.GetState().ActiveApproval is null;
+
+    /// <summary>
+    /// Returns when no request is open, with false if the tray is closing. The window of a request closes
+    /// shortly after the request ends, and a box that opens before that would close with it.
+    /// </summary>
+    private async Task<bool> WaitForOpenRequestAsync()
+    {
+        while (!_disposed && (_approvalDialog is not null || _supervisor.GetState().ActiveApproval is not null))
+            await Task.Delay(250);
+        return !_disposed;
     }
 
     private async Task<bool> RestartAfterApprovalAsync()
     {
-        while (!_disposed && _supervisor.GetState().ActiveApproval is not null)
-            await Task.Delay(250);
-        if (_disposed || !_supervisor.IsRunning)
+        if (!await WaitForOpenRequestAsync() || !_supervisor.IsRunning)
             return false;
 
         await RestartProxyAsync();
@@ -288,6 +309,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         bool isRunning = transition.Status is ProxyStatus.Starting or ProxyStatus.Running;
         UpdateMenuEnabled(isRunning);
+        UpdateAddClientItem();
 
         string statusText = transition.Status switch
         {
@@ -345,28 +367,59 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
 
         _approvalDialog = dialog;
-        dialog.Shown += (_, _) =>
+        bool acknowledged = false;
+        void CheckDialog()
         {
             if (!ReferenceEquals(_approvalDialog, dialog) || !dialog.Visible)
                 return;
-            dialog.Refresh();
-            if (!dialog.Visible || !SessionAccess.IsActiveAndUnlocked())
-            {
-                _supervisor.OnSessionLocked();
-                return;
-            }
-            _ = VerifyShownDialog(
-                dialog,
-                displayedDigest => _supervisor.AcknowledgeDisplayed(approval, displayedDigest),
-                () =>
-                {
-                    _approvalDialog = null;
-                    _dialogApproval = null;
-                    _supervisor.RejectUncheckedOperation(approval);
-                });
-        };
+            acknowledged = UpdateAcknowledgment(
+                acknowledged,
+                SessionAccess.IsOnInputDesktop,
+                () => AcknowledgeDialog(approval, dialog),
+                () => _supervisor.RejectHiddenRequest(approval));
+        }
+        dialog.Shown += (_, _) => CheckDialog();
+        dialog.CountdownTick += (_, _) => CheckDialog();
         dialog.Show();
         dialog.Activate();
+    }
+
+    private bool AcknowledgeDialog(ActiveApproval approval, ApprovalDialog dialog)
+    {
+        dialog.Refresh();
+        if (!dialog.Visible || !SessionAccess.IsActiveAndUnlocked())
+        {
+            _supervisor.OnSessionLocked();
+            return false;
+        }
+        return VerifyShownDialog(
+            dialog,
+            displayedDigest => _supervisor.AcknowledgeDisplayed(approval, displayedDigest),
+            () =>
+            {
+                _approvalDialog = null;
+                _dialogApproval = null;
+                _supervisor.RejectUncheckedOperation(approval);
+            });
+    }
+
+    /// <summary>
+    /// Runs when a dialog is shown and with every tick of its countdown, and returns whether the dialog
+    /// has been acknowledged. Nobody can see it while Windows displays another desktop. Before the
+    /// acknowledgment the proxy does not poll for a token, so the next tick tries again. The proxy cannot
+    /// take an acknowledgment back, so after it the request is rejected.
+    /// </summary>
+    internal static bool UpdateAcknowledgment(
+        bool acknowledged,
+        Func<bool> isOnInputDesktop,
+        Func<bool> acknowledge,
+        Action rejectHidden)
+    {
+        if (isOnInputDesktop())
+            return acknowledged || acknowledge();
+        if (acknowledged)
+            rejectHidden();
+        return acknowledged;
     }
 
     internal static ApprovalDialog? CreateVerifiedApprovalDialog(
