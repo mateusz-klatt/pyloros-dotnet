@@ -312,7 +312,8 @@ public sealed class WindowsAccessTests
     private static void CreateJunction(string linkPath, string targetPath) =>
         RunSystemTool("cmd.exe", ["/c", "mklink", "/J", linkPath, targetPath]);
 
-    internal static void RunSystemTool(string executable, string[] arguments)
+    internal static void RunSystemTool(string executable, string[] arguments,
+        Action<IDictionary<string, string?>>? changeEnvironment = null)
     {
         var startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, executable))
         {
@@ -322,6 +323,7 @@ public sealed class WindowsAccessTests
         };
         foreach (string argument in arguments)
             startInfo.ArgumentList.Add(argument);
+        changeEnvironment?.Invoke(startInfo.Environment);
         using Process process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start {executable}.");
         string stdout = process.StandardOutput.ReadToEnd();

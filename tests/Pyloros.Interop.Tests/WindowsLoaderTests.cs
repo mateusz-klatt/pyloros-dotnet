@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using Xunit;
 
 namespace Pyloros.Interop.Tests;
@@ -24,6 +26,32 @@ public sealed class WindowsLoaderTests
         Assert.False(new FileInfo(copy.Library).GetAccessControl().AreAccessRulesProtected);
 
         await Probe(WindowsLoaderProbe.Loads, copy);
+    }
+
+    [NewAccountFact]
+    public async Task LibraryThatAnAdministratorInstalledLoadsForANormalUser()
+    {
+        using var copy = new LibraryCopy(place: Environment.SpecialFolder.ProgramFiles);
+        using var user = new WindowsNormalUser(copy.Above, copy.Original);
+        Assert.Equal(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new FileInfo(copy.Library).GetAccessControl().GetOwner(typeof(SecurityIdentifier)));
+
+        await user.RunProbe(WindowsLoaderProbe.LoadsForNormalUser, copy.Library);
+    }
+
+    [NewAccountTheory]
+    [InlineData("directory")]
+    [InlineData("above")]
+    public async Task PermissionsThatTheUserCannotReadAreRefused(string target)
+    {
+        // An administrator or the owner could read them anyway.
+        using var copy = new LibraryCopy(place: Environment.SpecialFolder.ProgramFiles);
+        using var user = new WindowsNormalUser(copy.Above, copy.Original);
+        await user.RunProbe(WindowsLoaderProbe.LoadsForNormalUser, copy.Library);
+
+        copy.DenyReadingPermissions(target, user.Name);
+
+        await user.RunProbe(WindowsLoaderProbe.RefusesUnreadablePermissions, copy.Library);
     }
 
     [WindowsFact]
@@ -191,7 +219,13 @@ public sealed class WindowsLoaderTests
 
         internal string Library { get; }
 
-        internal void GrantEveryone(string target, string permission)
+        internal void GrantEveryone(string target, string permission) =>
+            ChangePermissions(target, "/grant", $"*S-1-1-0:({permission})");
+
+        internal void DenyReadingPermissions(string target, string account) =>
+            ChangePermissions(target, "/deny", $"{account}:(RC)");
+
+        private void ChangePermissions(string target, string change, string entry)
         {
             string path = target switch
             {
@@ -200,7 +234,7 @@ public sealed class WindowsLoaderTests
                 "above" => Above,
                 _ => throw new ArgumentOutOfRangeException(nameof(target), target, "Unknown target."),
             };
-            WindowsAccessTests.RunSystemTool("icacls.exe", [path, "/grant", $"*S-1-1-0:({permission})"]);
+            WindowsAccessTests.RunSystemTool("icacls.exe", [path, change, entry]);
         }
 
         public void Dispose() => Directory.Delete(Above, recursive: true);
@@ -213,11 +247,13 @@ internal static class WindowsLoaderProbe
 {
     internal const string Prefix = "windows-";
     internal const string Loads = Prefix + "loads";
+    internal const string LoadsForNormalUser = Prefix + "loads-for-normal-user";
     internal const string KeepsFileOpen = Prefix + "keeps-file-open";
     internal const string OrdinaryLoadAllowsRenames = Prefix + "ordinary-load-allows-renames";
     internal const string PreventsChangesDuringLoad = Prefix + "prevents-changes-during-load";
     internal const string IgnoresOtherModule = Prefix + "ignores-other-module";
     internal const string RefusesPermission = Prefix + "refuses-permission";
+    internal const string RefusesUnreadablePermissions = Prefix + "refuses-unreadable-permissions";
     internal const string RefusesNetworkPath = Prefix + "refuses-network-path";
     internal const string RefusesOpenWriter = Prefix + "refuses-open-writer";
 
@@ -235,6 +271,13 @@ internal static class WindowsLoaderProbe
         switch (scenario)
         {
             case Loads:
+                Load();
+                UseLibrary(library);
+                return 0;
+
+            case LoadsForNormalUser:
+                // An administrator could write there.
+                Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllBytes(library + ".new", content));
                 Load();
                 UseLibrary(library);
                 return 0;
@@ -266,6 +309,11 @@ internal static class WindowsLoaderProbe
 
             case RefusesPermission:
                 Assert.Throws<UnauthorizedAccessException>(Load);
+                AssertNothingLoaded(library);
+                return 0;
+
+            case RefusesUnreadablePermissions:
+                Assert.Equal(AccessDenied, Assert.Throws<Win32Exception>(Load).NativeErrorCode);
                 AssertNothingLoaded(library);
                 return 0;
 
