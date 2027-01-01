@@ -23,8 +23,8 @@ Native AOT.
 
 | System | Archive | Library in it |
 | --- | --- | --- |
-| Linux, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
-| macOS, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
+| Linux with glibc 2.38 or newer, x64 or ARM64 | `libpyloros_<version>_linux_amd64` or `_arm64` | `libpyloros.so` |
+| macOS 15 or newer, x64 or ARM64 | `libpyloros_<version>_darwin_amd64` or `_arm64` | `libpyloros.dylib` |
 | Windows, x64 | `libpyloros_<version>_windows_amd64` | `pyloros.dll` |
 
 The automatic tests run on all five systems. They use the real library on Linux x64, and a
@@ -59,6 +59,8 @@ Console.WriteLine(result.IsVerified ? "Verified" : $"Not verified: {result.Statu
 - **Keep the digest in your program** or in its signed configuration. Take it once from
   the library in the archive that you checked. A program that calculates it from the
   installed file at every start checks nothing.
+- **Put the library where nobody else can change it.** `Load` refuses a file or directory
+  that another account owns or can write to, such as `/tmp`, and `/Applications` on macOS.
 - **Show the code before the callback returns.** A signature that arrives earlier does
   not count, and the status is `EarlyResponse`.
 - **Every status except `Verified` means no.** `Rejected`, `Timeout` and `Busy` are
@@ -77,7 +79,7 @@ is a complete console program. With `--demo` it needs no reader.
 ## More
 
 - [How the native library is loaded](https://github.com/mateusz-klatt/pyloros-dotnet/blob/master/docs/native-loader.md):
-  the checks, and what is up to you on Linux and macOS
+  the checks, and where to put the library
 - [Pyloros.Tray](https://github.com/mateusz-klatt/pyloros-dotnet/tree/master/tools/Pyloros.Tray):
   approve requests on a Windows computer with a reader
 - [Tests and coverage](https://github.com/mateusz-klatt/pyloros-dotnet/blob/master/docs/development.md)

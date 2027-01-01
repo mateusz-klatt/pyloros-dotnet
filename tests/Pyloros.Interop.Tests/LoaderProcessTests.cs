@@ -10,6 +10,10 @@ public sealed class LoaderProcessTests
 {
     internal static readonly string OutputDirectory = Path.GetDirectoryName(typeof(LoaderProcessTests).Assembly.Location)!;
 
+    // The loader accepts this place on every system. The temporary directory can be open to other accounts.
+    internal static readonly string SafeDirectory = Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+
     private delegate void LoadLibraryDelegate(string libraryPath, ReadOnlySpan<byte> expectedSha256);
 
     [Fact]
@@ -41,10 +45,10 @@ public sealed class LoaderProcessTests
     {
         string fixtures = Environment.GetEnvironmentVariable("PYLOROS_TEST_NATIVE_DIR")
             ?? throw new InvalidOperationException("Set PYLOROS_TEST_NATIVE_DIR to the native fixture output directory.");
-        string directory = OperatingSystem.IsWindows()
-            ? Directory.CreateDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                $"PylorosLoaderProbe-{Guid.NewGuid():N}")).FullName
-            : Directory.CreateTempSubdirectory("pyloros-loader-probe-").FullName;
+        string directory = Path.Combine(SafeDirectory, $"PylorosLoaderProbe-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(directory, UnixLoaderTests.OnlyOwnerWrites);
         string prefix = OperatingSystem.IsWindows() ? "" : "lib";
         string suffix = OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so";
         string compatible = Path.Combine(directory, $"{prefix}pyloros{suffix}");
@@ -115,10 +119,12 @@ internal static class LoaderProbe
             Assert.Equal(args[2], typeof(PylorosNativeLibrary).Assembly.Location);
             if (OperatingSystem.IsWindows() && args[1].StartsWith(WindowsLoaderProbe.Prefix, StringComparison.Ordinal))
                 return WindowsLoaderProbe.Run(args[1], args[3], args[4]);
+            if (!OperatingSystem.IsWindows() && args[1].StartsWith(UnixLoaderProbe.Prefix, StringComparison.Ordinal))
+                return UnixLoaderProbe.Run(args[1], args[3]);
 
             string compatible = args[3];
             byte[] digest = SHA256.HashData(File.ReadAllBytes(compatible));
-            string config = Path.Combine(Path.GetDirectoryName(compatible)!, "fixture");
+            string config = ConfigFor(compatible);
             switch (args[1])
             {
                 case "digest-retry":
@@ -165,4 +171,21 @@ internal static class LoaderProbe
         }
         return 2;
     }
+
+    internal static void UseLibrary(string library)
+    {
+        Assert.Equal(Native.RequiredAbi, Native.AbiVersion());
+        using (PylorosClient.FromConfig(ConfigFor(library)))
+        {
+        }
+    }
+
+    // A failure after the module was loaded would be the inner exception here.
+    internal static void AssertNothingLoaded(string library)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => PylorosClient.FromConfig(ConfigFor(library)));
+        Assert.Null(error.InnerException);
+    }
+
+    private static string ConfigFor(string library) => Path.Combine(Path.GetDirectoryName(library)!, "fixture");
 }

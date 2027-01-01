@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using Pyloros;
 
@@ -18,7 +20,11 @@ internal static class Program
         }
 
         Check(!RuntimeFeature.IsDynamicCodeSupported, "running as Native AOT");
-        Native.Register(args[0]);
+        // A build directory on Windows usually allows others to write, so the loader would refuse it.
+        if (OperatingSystem.IsWindows())
+            Native.Register(args[0]);
+        else
+            LoadAfterRefusal(args[0]);
         Check(Native.AbiVersion() == Native.RequiredAbi, "abi_version through the resolver");
 
         Check(Flow("abi", allowEarly: false, acknowledge: true) == Verified,
@@ -32,6 +38,30 @@ internal static class Program
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
         return failures == 0 ? 0 : 1;
+    }
+
+    // The public loader calls libc to find out who can change the library.
+    [UnsupportedOSPlatform("windows")]
+    private static void LoadAfterRefusal(string library)
+    {
+        byte[] digest = SHA256.HashData(File.ReadAllBytes(library));
+        UnixFileMode mode = File.GetUnixFileMode(library);
+        bool refused = false;
+        File.SetUnixFileMode(library, mode | UnixFileMode.OtherWrite);
+        try
+        {
+            PylorosNativeLibrary.Load(library, digest);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            refused = true;
+        }
+        finally
+        {
+            File.SetUnixFileMode(library, mode);
+        }
+        Check(refused, "library that everybody can change: refused");
+        PylorosNativeLibrary.Load(library, digest);
     }
 
     // Each flow opens a client, runs one attempt and releases both. The fixture refuses

@@ -1,6 +1,6 @@
-"""Combine Coverlet OpenCover reports from Linux and Windows for one CI revision.
+"""Combine Coverlet OpenCover reports from Linux, macOS and Windows for one CI revision.
 
-The workflow must select both artifacts from the same commit. OpenCover's
+The workflow must select all artifacts from the same commit. OpenCover's
 module hash is a per-run GUID, so compare the instrumented code instead.
 """
 
@@ -132,13 +132,13 @@ def read(path, repo, windows):
     return root, points
 
 
-def merge(linux, windows, output, repo):
-    root, first = read(linux, repo.resolve(), False)
-    _, second = read(windows, repo.resolve(), True)
-    if first.keys() != second.keys():
+def merge(linux, macos, windows, output, repo):
+    root, points = read(linux, repo.resolve(), False)
+    others = [read(macos, repo.resolve(), False)[1], read(windows, repo.resolve(), True)[1]]
+    if any(other.keys() != points.keys() for other in others):
         raise ValueError("different instrumented points across platforms")
-    for key, point in first.items():
-        total = number(point, "vc") + number(second[key], "vc")
+    for key, point in points.items():
+        total = number(point, "vc") + sum(number(other[key], "vc") for other in others)
         if total > 2**31 - 1:
             raise ValueError("visit count overflow")
         point.set("vc", str(total))
@@ -150,10 +150,10 @@ def merge(linux, windows, output, repo):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("linux", "windows", "output"):
+    for name in ("linux", "macos", "windows", "output"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     try:
-        merge(args.linux, args.windows, args.output, Path.cwd())
+        merge(args.linux, args.macos, args.windows, args.output, Path.cwd())
     except (OSError, KeyError, ValueError, ET.ParseError) as error:
         raise SystemExit(f"Coverage merge failed: {error}") from error
