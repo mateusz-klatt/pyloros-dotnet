@@ -200,6 +200,16 @@ Only then copy the files from the table into them, from the same window. Copy
 instead of moving: a copied file gets the folder's permissions, a moved file can
 keep its old ones.
 
+Do not open the `ca` folder in File Explorer. Its **Continue** button
+[permanently gives your account full control](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/dont-have-permission-access-folder)
+of the folder. Any program that you run could then read the CA key, and
+**Add Client...** refuses to run. To take the access away again, run this in
+PowerShell as administrator:
+
+```powershell
+icacls "$env:ProgramData\Pyloros\ca" /remove:g "$env:USERDOMAIN\$env:USERNAME"
+```
+
 **Add Client...** refuses to run if other accounts can change these files or read
 the `ca` folder. It works only in a tray installed by the installer and with the
 default paths, so it is disabled when the tray was started with another
