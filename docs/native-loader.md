@@ -26,8 +26,8 @@ this process.
 After a success, a second `Load` with the same path and digest does nothing. It does not
 read the file again, so an update at this path counts only after a restart. The same file by
 another path works too: on Windows always, on Linux and macOS through a link, but not as a
-hard link. Any other file or digest fails, and the library that is already loaded stays
-usable.
+hard link or with other upper and lower case letters. Any other file or digest fails, and
+the library that is already loaded stays usable.
 
 ## On Windows
 
@@ -103,10 +103,12 @@ worked with them may have to move its library.
 - **Not `/Applications` on macOS.** The group `admin` can write there, so every program of
   an administrator could exchange the library without a password. A program in
   `/Applications` needs its library in one of the places above.
-- **Directories of Homebrew** can be open to the same group. `ls -lde` shows the permissions
-  of a directory.
+- **Directories of Homebrew**, and `/usr/local` on some Linux systems, can be open to a
+  group. `ls -lde <directory>` shows the permissions on macOS. On Linux, `namei -l <path>`
+  shows them for the library and every directory above it.
 - **On many Linux systems** the group of an account may write to every directory that the
-  account creates (`umask 002`). `mkdir -m 700 <directory>` creates one that passes.
+  account creates (`umask 002`). `mkdir -m 700 <directory>` creates one that passes, if the
+  directories above it pass as well.
 - **Copy the library into the new place.** If you only correct the permissions of the old
   file, a program that has it open can still change it.
 
