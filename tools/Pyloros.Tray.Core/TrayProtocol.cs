@@ -14,6 +14,18 @@ public enum ProxyEventKind
     TapAgain,
 }
 
+public enum ApprovalMethod
+{
+    Card,
+    Hello,
+}
+
+public enum ApprovalPurpose
+{
+    Authenticate,
+    Enroll,
+}
+
 public sealed record ProxyEvent(
     ProxyEventKind Kind,
     ulong RequestId = 0,
@@ -26,7 +38,10 @@ public sealed record ProxyEvent(
     int Protocol = 0,
     PamOperation? Operation = null,
     string? OperationDigest = null,
-    bool OperationCheckFailed = false);
+    bool OperationCheckFailed = false,
+    ApprovalMethod Method = ApprovalMethod.Card,
+    ApprovalPurpose Purpose = ApprovalPurpose.Authenticate,
+    HelloEnrollOperation? EnrollOperation = null);
 
 public enum TrayCommandKind
 {
@@ -179,7 +194,7 @@ public static class TrayProtocol
         if (HasDuplicateProperty(root))
             return false;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client)
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client)
             || !TryGetNonEmptyString(root, "code", 9, out string? code)
             || !IsValidComparisonCode(code)
             || !TryGetPositiveInt64(root, "remaining_ms", out long remainingMs)
@@ -191,8 +206,12 @@ public static class TrayProtocol
         long boundedRemaining = Math.Min(remainingMs, 300_000);
         if (protocol is 2 or 3)
         {
-            if (root.TryGetProperty("op", out _) || root.TryGetProperty("op_digest", out _))
+            if (root.TryGetProperty("op", out _) || root.TryGetProperty("op_digest", out _)
+                || root.TryGetProperty("purpose", out _)
+                || !TryValidateCardMethodField(root))
+            {
                 return false;
+            }
             proxyEvent = new ProxyEvent(
                 ProxyEventKind.Requested,
                 RequestId: id,
@@ -203,8 +222,27 @@ public static class TrayProtocol
             return true;
         }
 
-        if (TryVerifyProtocol4Operation(root, out PamOperation? operation, out string? verifiedDigest))
+        if (protocol == 4)
         {
+            if (root.TryGetProperty("purpose", out _) || !TryValidateCardMethodField(root))
+                return false;
+
+            if (TryVerifyProtocol4Operation(root, out PamOperation? operation, out string? verifiedDigest))
+            {
+                proxyEvent = new ProxyEvent(
+                    ProxyEventKind.Requested,
+                    RequestId: id,
+                    ClientHost: client,
+                    ComparisonCode: code,
+                    RemainingMs: boundedRemaining,
+                    Protocol: 4,
+                    Operation: operation,
+                    OperationDigest: verifiedDigest);
+                return true;
+            }
+
+            // Never retain unverified operation fields; the state machine will immediately reject
+            // the request without displaying anything from it.
             proxyEvent = new ProxyEvent(
                 ProxyEventKind.Requested,
                 RequestId: id,
@@ -212,21 +250,152 @@ public static class TrayProtocol
                 ComparisonCode: code,
                 RemainingMs: boundedRemaining,
                 Protocol: 4,
-                Operation: operation,
-                OperationDigest: verifiedDigest);
+                OperationCheckFailed: true);
             return true;
         }
 
-        // Never retain unverified operation fields; the state machine will immediately reject
-        // the request without displaying anything from it.
-        proxyEvent = new ProxyEvent(
-            ProxyEventKind.Requested,
-            RequestId: id,
-            ClientHost: client,
-            ComparisonCode: code,
-            RemainingMs: boundedRemaining,
-            Protocol: 4,
-            OperationCheckFailed: true);
+        // Protocol 5: native Windows Hello approval or enrollment.
+        if (!TryGetNonEmptyString(root, "method", 16, out string? method)
+            || !string.Equals(method, "hello", StringComparison.Ordinal)
+            || !TryGetNonEmptyString(root, "purpose", 16, out string? purposeText))
+        {
+            return false;
+        }
+
+        if (string.Equals(purposeText, "auth", StringComparison.Ordinal))
+        {
+            if (TryVerifyProtocol4Operation(root, out PamOperation? operation, out string? verifiedDigest))
+            {
+                proxyEvent = new ProxyEvent(
+                    ProxyEventKind.Requested,
+                    RequestId: id,
+                    ClientHost: client,
+                    ComparisonCode: code,
+                    RemainingMs: boundedRemaining,
+                    Protocol: 5,
+                    Operation: operation,
+                    OperationDigest: verifiedDigest,
+                    Method: ApprovalMethod.Hello,
+                    Purpose: ApprovalPurpose.Authenticate);
+                return true;
+            }
+
+            proxyEvent = new ProxyEvent(
+                ProxyEventKind.Requested,
+                RequestId: id,
+                ClientHost: client,
+                ComparisonCode: code,
+                RemainingMs: boundedRemaining,
+                Protocol: 5,
+                OperationCheckFailed: true,
+                Method: ApprovalMethod.Hello,
+                Purpose: ApprovalPurpose.Authenticate);
+            return true;
+        }
+
+        if (string.Equals(purposeText, "enroll", StringComparison.Ordinal))
+        {
+            if (TryVerifyEnrollOperation(root, out HelloEnrollOperation? enrollOp, out string? verifiedDigest))
+            {
+                proxyEvent = new ProxyEvent(
+                    ProxyEventKind.Requested,
+                    RequestId: id,
+                    ClientHost: client,
+                    ComparisonCode: code,
+                    RemainingMs: boundedRemaining,
+                    Protocol: 5,
+                    OperationDigest: verifiedDigest,
+                    Method: ApprovalMethod.Hello,
+                    Purpose: ApprovalPurpose.Enroll,
+                    EnrollOperation: enrollOp);
+                return true;
+            }
+
+            proxyEvent = new ProxyEvent(
+                ProxyEventKind.Requested,
+                RequestId: id,
+                ClientHost: client,
+                ComparisonCode: code,
+                RemainingMs: boundedRemaining,
+                Protocol: 5,
+                OperationCheckFailed: true,
+                Method: ApprovalMethod.Hello,
+                Purpose: ApprovalPurpose.Enroll);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryValidateCardMethodField(JsonElement root)
+    {
+        if (!root.TryGetProperty("method", out JsonElement methodElement))
+            return true;
+        return methodElement.ValueKind == JsonValueKind.String
+            && string.Equals(methodElement.GetString(), "card", StringComparison.Ordinal);
+    }
+
+    private static bool TryVerifyEnrollOperation(
+        JsonElement root,
+        out HelloEnrollOperation? operation,
+        out string? verifiedDigest)
+    {
+        operation = null;
+        verifiedDigest = null;
+
+        if (!root.TryGetProperty("op", out JsonElement opElement) || opElement.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!root.TryGetProperty("op_digest", out JsonElement digestElement)
+            || digestElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        string? expectedDigest = digestElement.GetString();
+        if (!OperationBinding.IsLowercaseHex(expectedDigest, OperationBinding.DigestHexLength))
+            return false;
+
+        string? kind = null;
+        string? account = null;
+        bool seenKind = false;
+        bool seenAccount = false;
+
+        foreach (JsonProperty property in opElement.EnumerateObject())
+        {
+            if (property.Value.ValueKind != JsonValueKind.String)
+                return false;
+            string? value = property.Value.GetString();
+            if (value is null)
+                return false;
+
+            switch (property.Name)
+            {
+                case "kind":
+                    if (seenKind) return false;
+                    seenKind = true;
+                    kind = value;
+                    break;
+                case "account":
+                    if (seenAccount) return false;
+                    seenAccount = true;
+                    account = value;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        if (!seenKind || !string.Equals(kind, "enroll", StringComparison.Ordinal)
+            || !seenAccount || account is null)
+        {
+            return false;
+        }
+
+        var candidate = new HelloEnrollOperation(account);
+        if (!OperationBinding.TryVerifyEnrollDigest(candidate, expectedDigest, out verifiedDigest))
+            return false;
+
+        operation = candidate;
         return true;
     }
 
@@ -322,7 +491,7 @@ public static class TrayProtocol
         return root.TryGetProperty("protocol", out JsonElement element)
             && element.ValueKind == JsonValueKind.Number
             && element.TryGetInt32(out protocol)
-            && protocol is 2 or 3 or 4;
+            && protocol is 2 or 3 or 4 or 5;
     }
 
     private static bool HasDuplicateProperty(JsonElement obj)
@@ -340,7 +509,7 @@ public static class TrayProtocol
     {
         proxyEvent = null;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client))
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
         {
             return false;
         }
@@ -352,7 +521,7 @@ public static class TrayProtocol
     {
         proxyEvent = null;
         if (!TryGetPositiveUInt64(root, "id", out ulong id)
-            || !TryGetNonEmptyString(root, "client", 253, out string? client))
+            || !TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
         {
             return false;
         }
@@ -369,7 +538,7 @@ public static class TrayProtocol
     private static bool TryParseBusy(JsonElement root, out ProxyEvent? proxyEvent)
     {
         proxyEvent = null;
-        if (!TryGetNonEmptyString(root, "client", 253, out string? client))
+        if (!TryGetNonEmptyString(root, "client", ProxyConfigText.MaxClientNameLength, out string? client))
             return false;
         proxyEvent = new ProxyEvent(ProxyEventKind.Busy, ClientHost: client);
         return true;

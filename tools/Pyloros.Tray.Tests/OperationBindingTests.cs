@@ -271,7 +271,7 @@ public sealed class OperationBindingTests
                 bool rejected = false;
                 using var dialog = new ApprovalDialog(approval, () => rejected = true);
                 AssertAllLabelsDisableMnemonics(dialog);
-                Assert.Equal("Approval request from ws&a", dialog.DisplayedClientText);
+                Assert.Equal("ws&a", dialog.DisplayedClientText);
                 Assert.Equal(service, dialog.DisplayedService);
                 Assert.Equal(account, dialog.DisplayedAccount);
                 Assert.Equal(requester, dialog.DisplayedRequester);
@@ -412,7 +412,7 @@ public sealed class OperationBindingTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static void AssertAllLabelsFitClientBounds(Form form)
+    internal static void AssertAllLabelsFitClientBounds(Form form)
     {
         foreach (Label label in EnumerateLabels(form))
         {
@@ -425,7 +425,7 @@ public sealed class OperationBindingTests
     }
 
     [SupportedOSPlatform("windows")]
-    private static IEnumerable<Label> EnumerateLabels(Control root)
+    internal static IEnumerable<Label> EnumerateLabels(Control root)
     {
         foreach (Control child in root.Controls)
         {
