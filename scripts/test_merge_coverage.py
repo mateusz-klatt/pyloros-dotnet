@@ -1,4 +1,4 @@
-"""Regression cases for merging two Coverlet reports with identical source points."""
+"""Regression cases for merging Coverlet reports with identical source points."""
 
 import tempfile
 import unittest
@@ -41,14 +41,17 @@ class MergeTests(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         self.source.touch()
         self.linux = self.repo / "linux.xml"
+        self.macos = self.repo / "macos.xml"
         self.windows = self.repo / "windows.xml"
         self.output = self.repo / "merged/coverage.opencover.xml"
         ET.ElementTree(sample("/work/src/Pyloros/Abi.cs", 1, (4, 0))).write(self.linux)
+        self.mac = sample("/Users/runner/work/src/Pyloros/Abi.cs", 3, (1, 0))
         self.win = sample(r"D:\a\repo\src\Pyloros\Abi.cs", 7, (2, 6))
 
     def run_merge(self):
+        ET.ElementTree(self.mac).write(self.macos)
         ET.ElementTree(self.win).write(self.windows)
-        merge(self.linux, self.windows, self.output, self.repo)
+        merge(self.linux, self.macos, self.windows, self.output, self.repo)
 
     def test_merge_points_by_location(self):
         for group in ("SequencePoints", "BranchPoints"):
@@ -57,10 +60,10 @@ class MergeTests(unittest.TestCase):
         self.run_merge()
         root = ET.parse(self.output)
         self.assertEqual(root.find(".//File").get("fullPath"), str(self.source))
-        self.assertEqual(root.find(".//MethodPoint").get("vc"), "12")
+        self.assertEqual(root.find(".//MethodPoint").get("vc"), "13")
         self.assertEqual(root.find(".//SequencePoint").get("bev"), "2")
         for kind in ("BranchPoint", "SequencePoint"):
-            self.assertEqual([p.get("vc") for p in root.iter(kind)], ["6", "6"])
+            self.assertEqual([p.get("vc") for p in root.iter(kind)], ["7", "6"])
             for summary in root.iter("Summary"):
                 self.assertEqual(summary.get("visited" + kind + "s"), "2")
                 self.assertEqual(summary.get("num" + kind + "s"), "2")
@@ -80,6 +83,10 @@ class MergeTests(unittest.TestCase):
     def test_reject_symlink(self):
         self.source.unlink()
         self.source.symlink_to(self.linux)
+        self.rejected()
+
+    def test_reject_changed_point_on_macos(self):
+        self.mac.find(".//SequencePoint").set("el", "3")
         self.rejected()
 
     def test_reject_changed_branch_or_method(self):

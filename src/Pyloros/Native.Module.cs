@@ -54,7 +54,7 @@ internal static partial class Native
         {
             ThrowIfLoadFailed();
             string canonicalPath = OperatingSystem.IsWindows()
-                ? WindowsNativeLibrary.ResolvePath(path) : Path.GetFullPath(path);
+                ? WindowsNativeLibrary.ResolvePath(path) : UnixNativeLibrary.ResolvePath(path);
             if (s_module is { Digest: { } registeredDigest } current
                 && CryptographicOperations.FixedTimeEquals(expectedDigest, registeredDigest)
                 && IsRegisteredFile(canonicalPath, current))
@@ -65,6 +65,7 @@ internal static partial class Native
                 throw new InvalidOperationException("A different Pyloros native library is already registered.");
 
             using var parents = OperatingSystem.IsWindows() ? WindowsNativeLibrary.PinParents(canonicalPath) : null;
+            UnixEntry verified = OperatingSystem.IsWindows() ? default : UnixNativeLibrary.VerifyLocation(canonicalPath);
             FileStream? image = new(canonicalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             nint handle = 0;
             try
@@ -78,6 +79,8 @@ internal static partial class Native
                     ? WindowsNativeLibrary.LoadImage(canonicalPath) : NativeLibrary.Load(canonicalPath);
                 if (OperatingSystem.IsWindows())
                     WindowsNativeLibrary.VerifyLoadedImage(handle, image.SafeFileHandle);
+                else
+                    UnixNativeLibrary.VerifyUnchanged(canonicalPath, verified);
                 RequireCompatibleAbi(handle);
                 s_module = new(handle, canonicalPath, expectedDigest, image);
                 image = null;

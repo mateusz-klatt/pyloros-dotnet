@@ -1,6 +1,6 @@
 # One release for the package and the tray
 
-The NuGet package and the Windows tray have the same version and share one GitHub
+The NuGet package and the Windows tray normally have the same version and share one GitHub
 release, `v<version>`. Each workflow adds its files to the same draft, and the
 first one creates it. To release a version:
 
@@ -16,6 +16,33 @@ second workflow refuses a published version.
 
 An edit of the draft can remove its tag name. Before you publish it, check that the
 tag is `v<version>` and that the target is the released commit.
+
+## A release of the tray only
+
+A version can change nothing in the package, for example if only `pylorosctl.exe` gets a
+newer OpenSSL. Then release the tray alone:
+
+1. Look at everything that has changed in the tray since its last release. The workflow
+   always builds the head of `master`.
+2. Choose the published package that this release is for, such as 1.5.1 for version 1.5.2.
+   Test exactly that package from NuGet.org with the real library of the new Pyloros
+   release. Without this test, do not say that they work together.
+3. Run **Release Windows tray**. All of its checks are the same as in a common release.
+4. Publish the draft when it has two files, the installer and its `.sha256`.
+5. The README inside the published package cannot be changed and still leads to the older
+   Pyloros release. When the new release is published and checked, edit the release notes of
+   the older one on GitHub: the first line sends people to the new files.
+
+Write in the release notes:
+
+- which version of the package works with this release,
+- that .NET programs bring their own library, so their authors have to replace it, together
+  with the SHA-256 that the program expects. To go back, they restore both.
+- that they copy the new library over the old one on Windows and do not move it, see
+  [the rules for Windows](native-loader.md#on-windows).
+
+The package can never have this version. **Release NuGet** refuses a number that has a tag
+or a published release, so the next package gets a higher one.
 
 # Releasing `Pyloros` to NuGet.org
 
@@ -127,3 +154,4 @@ Without them, the workflow stops before it signs anything.
 5. The last job adds the installer and its `.sha256` to the draft release
    `v<version>`. Publish the draft only after the NuGet release has added its
    files; see [One release for the package and the tray](#one-release-for-the-package-and-the-tray).
+   The exception is [a release of the tray only](#a-release-of-the-tray-only).

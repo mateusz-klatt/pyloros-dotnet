@@ -25,7 +25,7 @@ try
 }
 catch (Exception error) when (IsApplicationError(error))
 {
-    Console.Error.WriteLine($"{statusPrefix}Native library verification failed ({error.GetType().Name}).");
+    Console.Error.WriteLine($"{statusPrefix}Native library verification failed: {error.Message}");
     return 10;
 }
 

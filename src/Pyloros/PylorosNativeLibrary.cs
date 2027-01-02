@@ -13,7 +13,8 @@ public static class PylorosNativeLibrary
     /// Load this assembly in the default assembly load context.
     /// On Windows, use a path on a directly mounted local volume. Short directory names
     /// can be used when Windows resolves them to the same validated directory chain.
-    /// On Linux and macOS, supply a path in a trusted, stable directory.
+    /// On Linux and macOS, only root and the current account may be able to change the library and the
+    /// directories above it. Otherwise the load fails with an <see cref="UnauthorizedAccessException"/>.
     /// </remarks>
     public static void Load(string libraryPath, ReadOnlySpan<byte> expectedSha256)
     {
