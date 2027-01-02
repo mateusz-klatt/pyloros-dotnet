@@ -49,25 +49,56 @@ public sealed class HelloSessionCoordinator : IDisposable
         _ownerWindowProvider = ownerWindowProvider ?? (() => 0);
     }
 
+    public byte[]? PrepareApprove(ActiveApproval approval)
+    {
+        ArgumentNullException.ThrowIfNull(approval);
+        if (approval.Protocol != 5 || approval.Method != ApprovalMethod.Hello)
+            return null;
+
+        lock (_gate)
+        {
+            if (_disposed)
+                return null;
+            byte[]? orphan = TakeOrphanCredentialLocked();
+            _approvedRequest = approval;
+            _makeCredentialCompleted = false;
+            _assertionConsumed = false;
+            return orphan;
+        }
+    }
+
+    public void CleanupCredentialOutsideLock(byte[]? credentialId) => TryDeleteSafe(credentialId);
+
     public async Task<bool> SendApproveAsync(
         ActiveApproval approval,
         byte[] verifiedDigestBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool prepared = false)
     {
         ArgumentNullException.ThrowIfNull(approval);
         ArgumentNullException.ThrowIfNull(verifiedDigestBytes);
         if (approval.Protocol != 5 || approval.Method != ApprovalMethod.Hello)
             return false;
 
-        byte[]? orphanToDelete;
+        byte[]? orphanToDelete = null;
         lock (_gate)
         {
             if (_disposed)
                 return false;
-            orphanToDelete = TakeOrphanCredentialLocked();
-            _approvedRequest = approval;
-            _makeCredentialCompleted = false;
-            _assertionConsumed = false;
+            if (prepared)
+            {
+                // U2/U4: if Reject, session lock, or terminal proxy event cleared _approvedRequest
+                // before this Task.Run executed, abort without sending 0x01 HELLO_APPROVE.
+                if (!ReferenceEquals(_approvedRequest, approval))
+                    return false;
+            }
+            else
+            {
+                orphanToDelete = TakeOrphanCredentialLocked();
+                _approvedRequest = approval;
+                _makeCredentialCompleted = false;
+                _assertionConsumed = false;
+            }
         }
         TryDeleteSafe(orphanToDelete);
 

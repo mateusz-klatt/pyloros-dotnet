@@ -290,6 +290,28 @@ public sealed class ProxySupervisor : IDisposable
         StateChanged?.Invoke(transition);
     }
 
+    public void RejectNonLocalHelloRequest(ActiveApproval request)
+    {
+        HelloSessionCoordinator? hello = null;
+        StateTransition transition;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_stateMachine.ActiveApproval, request)
+                || (_stateMachine.ActiveApproval is { } current && current.RequestId == request.RequestId))
+            {
+                hello = _helloCoordinator;
+                transition = _stateMachine.RejectNonLocalHelloRequest(request.RequestId);
+            }
+            else
+            {
+                transition = _stateMachine.GetState();
+            }
+            SendOutgoingLocked(transition);
+        }
+        hello?.CancelActive(request.RequestId, HelloCancellationCause.SessionLocked);
+        StateChanged?.Invoke(transition);
+    }
+
     public void RejectUncheckedOperation(ActiveApproval request)
     {
         HelloSessionCoordinator? hello = null;
@@ -338,6 +360,7 @@ public sealed class ProxySupervisor : IDisposable
         HelloSessionCoordinator? hello;
         byte[]? digestBytes;
         ActiveApproval? approvedSnapshot = null;
+        byte[]? orphanToDelete = null;
         CancellationToken token;
 
         lock (_gate)
@@ -355,16 +378,20 @@ public sealed class ProxySupervisor : IDisposable
                 transition = _stateMachine.ApproveHello(request.RequestId, displayedOperationDigest, out digestBytes);
                 SendOutgoingLocked(transition);
                 approvedSnapshot = transition.ActiveApproval;
+                if (digestBytes is not null && approvedSnapshot is not null)
+                    orphanToDelete = hello.PrepareApprove(approvedSnapshot);
             }
         }
 
+        hello?.CleanupCredentialOutsideLock(orphanToDelete);
         StateChanged?.Invoke(transition);
         if (hello is null || digestBytes is null || approvedSnapshot is null)
             return false;
 
         _ = Task.Run(async () =>
         {
-            bool sent = await hello.SendApproveAsync(approvedSnapshot, digestBytes, token).ConfigureAwait(false);
+            bool sent = await hello.SendApproveAsync(approvedSnapshot, digestBytes, token, prepared: true)
+                .ConfigureAwait(false);
             if (!sent)
                 RejectRequest(approvedSnapshot);
         }, CancellationToken.None);

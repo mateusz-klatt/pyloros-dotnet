@@ -172,6 +172,19 @@ public sealed class TrayStateMachine
         return Snapshot(TrayCommand.Reject(active.RequestId), userNotice: notice);
     }
 
+    /// <summary>Rejects a Windows Hello request in a remote (RDP) or non-console session (U5) without locking card flows.</summary>
+    public StateTransition RejectNonLocalHelloRequest(ulong requestId)
+    {
+        if (_activeApproval is not { } active || active.RequestId != requestId)
+            return Snapshot(null);
+        _activeApproval = null;
+        _displayedRequestId = 0;
+        _waitsForAnotherTap = false;
+        string notice = $"Windows Hello request from {active.ClientHost} rejected: requires a local Windows console session.";
+        Record(notice);
+        return Snapshot(TrayCommand.Reject(active.RequestId), userNotice: notice);
+    }
+
     public StateTransition RejectUncheckedOperation(ulong requestId)
     {
         if (_activeApproval is not { } active || active.RequestId != requestId)

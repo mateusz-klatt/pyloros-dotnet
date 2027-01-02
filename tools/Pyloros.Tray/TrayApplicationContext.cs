@@ -371,11 +371,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _dialogApproval = approval;
         if (approval is null)
             return;
-        if (!IsSessionEligibleForApproval(approval))
-        {
-            _supervisor.OnSessionLocked();
+        if (!EnsureSessionEligibleForApproval(approval))
             return;
-        }
 
         ApprovalDialog? dialog = CreateVerifiedApprovalDialog(
             approval,
@@ -411,9 +408,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnHelloApproved(ActiveApproval approval, string displayedDigest)
     {
-        if (!IsSessionEligibleForApproval(approval) || !SessionAccess.IsOnInputDesktop())
+        if (!EnsureSessionEligibleForApproval(approval))
+            return;
+        if (!SessionAccess.IsOnInputDesktop())
         {
-            _supervisor.OnSessionLocked();
+            _supervisor.RejectHiddenRequest(approval);
             return;
         }
 
@@ -429,11 +428,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool AcknowledgeDialog(ActiveApproval approval, ApprovalDialog dialog)
     {
         dialog.Refresh();
-        if (!dialog.Visible || !IsSessionEligibleForApproval(approval))
-        {
-            _supervisor.OnSessionLocked();
+        if (!dialog.Visible || !EnsureSessionEligibleForApproval(approval))
             return false;
-        }
         return VerifyShownDialog(
             dialog,
             displayedDigest => _supervisor.AcknowledgeDisplayed(approval, displayedDigest),
@@ -445,10 +441,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
             });
     }
 
-    private static bool IsSessionEligibleForApproval(ActiveApproval approval) =>
-        approval.Method == ApprovalMethod.Hello
-            ? SessionAccess.IsLocalInteractiveSession()
-            : SessionAccess.IsActiveAndUnlocked();
+    private bool EnsureSessionEligibleForApproval(ActiveApproval approval)
+    {
+        if (!SessionAccess.IsActiveAndUnlocked())
+        {
+            _supervisor.OnSessionLocked();
+            return false;
+        }
+        if (approval.Method == ApprovalMethod.Hello && !SessionAccess.IsLocalInteractiveSession())
+        {
+            _supervisor.RejectNonLocalHelloRequest(approval);
+            return false;
+        }
+        return true;
+    }
 
     private nint GetActiveDialogHandle()
     {

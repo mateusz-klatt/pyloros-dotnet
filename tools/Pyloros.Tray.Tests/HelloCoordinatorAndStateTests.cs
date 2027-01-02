@@ -345,6 +345,55 @@ public sealed class HelloCoordinatorAndStateTests
         await loop;
     }
 
+    [Fact]
+    public async Task PreparedApproveCancelledBeforeSendNeverEmitsApproveFrame()
+    {
+        using var output = new MemoryStream();
+        using var channel = new HelloPipeChannel(new MemoryStream([]), output, leaveOpen: true);
+        var provider = new FakeHelloProvider();
+        using var coordinator = new HelloSessionCoordinator(channel, provider, () => BaseTime);
+
+        var approval = new ActiveApproval(
+            21, "holzera", "ABCD-EFGH", BaseTime.AddSeconds(30), 5,
+            new PamOperation("sudo", "alice"), new string('d', 64),
+            ApprovalMethod.Hello, ApprovalPurpose.Authenticate, null, HelloApprovalPhase.PromptingHello);
+
+        // Synchronous PrepareApprove -> interleaved Reject/CancelActive -> async SendApproveAsync must NOT emit 0x01.
+        _ = coordinator.PrepareApprove(approval);
+        coordinator.CancelActive(21, HelloCancellationCause.UserRejected);
+
+        Assert.False(await coordinator.SendApproveAsync(approval, new byte[32], CancellationToken.None, prepared: true));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public void RejectNonLocalHelloRequestRejectsHelloWithoutLockingCardFlows()
+    {
+        var sm = new TrayStateMachine(() => BaseTime);
+        sm.MarkStarting();
+        sm.OnSessionUnlocked();
+        sm.HandleEvent(new ProxyEvent(ProxyEventKind.Ready, ListenAddress: "0.0.0.0:8443"));
+
+        var pam = new PamOperation("sudo", "alice");
+        Assert.True(OperationBinding.TryComputeDigestHex(pam, out string? digest));
+        sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, 30, "holzera", "ABCD-EFGH", 30_000,
+            Protocol: 5, Operation: pam, OperationDigest: digest,
+            Method: ApprovalMethod.Hello, Purpose: ApprovalPurpose.Authenticate));
+
+        StateTransition rejected = sm.RejectNonLocalHelloRequest(30);
+        Assert.False(rejected.SessionLocked);
+        Assert.Null(rejected.ActiveApproval);
+        Assert.Equal(TrayCommandKind.Reject, rejected.OutgoingCommand?.Kind);
+        Assert.Equal(30ul, rejected.OutgoingCommand?.RequestId);
+
+        // Subsequent card request still proceeds because the session itself was not locked.
+        StateTransition card = sm.HandleEvent(new ProxyEvent(
+            ProxyEventKind.Requested, 31, "holzera", "2345-6789", 15_000, Protocol: 3));
+        Assert.NotNull(card.ActiveApproval);
+        Assert.Null(card.OutgoingCommand);
+    }
+
     private sealed class PipePair : IDisposable
     {
         private readonly AnonymousPipeServerStream _trayToProxyWrite;
