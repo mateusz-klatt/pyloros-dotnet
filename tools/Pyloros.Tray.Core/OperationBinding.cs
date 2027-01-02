@@ -10,10 +10,13 @@ public sealed record PamOperation(
     string? Requester = null,
     string? Tty = null);
 
+public sealed record HelloEnrollOperation(string Account);
+
 public static class OperationBinding
 {
     public const byte FormatVersion = 1;
     public const byte KindPam = 1;
+    public const byte KindHelloEnroll = 2;
     public const byte TagService = 1;
     public const byte TagAccount = 2;
     public const byte TagRequester = 3;
@@ -25,6 +28,9 @@ public static class OperationBinding
     public const int MaxTtyLength = 64;
     public const int MinEncodedLength = 8;
     public const int MaxEncodedLength = 234;
+    public const int MinEnrollEncodedLength = 5;
+    public const int MaxEnrollEncodedLength = 36;
+    public const int DigestByteLength = 32;
     public const int DigestHexLength = 64;
 
     private static readonly SearchValues<char> AllowedValueChars =
@@ -91,10 +97,41 @@ public static class OperationBinding
         return true;
     }
 
+    public static bool TryEncodeEnroll(HelloEnrollOperation? operation, out byte[] canonicalBytes)
+    {
+        canonicalBytes = [];
+        if (operation is null || !IsValidAccountName(operation.Account))
+            return false;
+
+        int totalLength = 2 + 2 + operation.Account.Length;
+        if (totalLength < MinEnrollEncodedLength || totalLength > MaxEnrollEncodedLength)
+            return false;
+
+        byte[] buffer = new byte[totalLength];
+        int offset = 0;
+        buffer[offset++] = FormatVersion;
+        buffer[offset++] = KindHelloEnroll;
+        WriteField(buffer, ref offset, TagAccount, operation.Account);
+
+        canonicalBytes = buffer;
+        return true;
+    }
+
     public static bool TryComputeDigestHex(PamOperation? operation, out string? digestHex)
     {
         digestHex = null;
         if (!TryEncode(operation, out byte[] canonicalBytes))
+            return false;
+
+        byte[] hash = SHA256.HashData(canonicalBytes);
+        digestHex = Convert.ToHexStringLower(hash);
+        return true;
+    }
+
+    public static bool TryComputeEnrollDigestHex(HelloEnrollOperation? operation, out string? digestHex)
+    {
+        digestHex = null;
+        if (!TryEncodeEnroll(operation, out byte[] canonicalBytes))
             return false;
 
         byte[] hash = SHA256.HashData(canonicalBytes);
@@ -117,6 +154,33 @@ public static class OperationBinding
 
         computedDigestHex = computed;
         return true;
+    }
+
+    public static bool TryVerifyEnrollDigest(
+        HelloEnrollOperation? operation,
+        string? expectedDigestHex,
+        out string? computedDigestHex)
+    {
+        computedDigestHex = null;
+        if (!IsLowercaseHex(expectedDigestHex, DigestHexLength))
+            return false;
+        if (!TryComputeEnrollDigestHex(operation, out string? computed) || computed is null)
+            return false;
+        if (!FixedTimeEqualsAscii(computed, expectedDigestHex!))
+            return false;
+
+        computedDigestHex = computed;
+        return true;
+    }
+
+    public static bool TryDecodeDigestHex(string? digestHex, out byte[] digestBytes)
+    {
+        digestBytes = [];
+        if (!IsLowercaseHex(digestHex, DigestHexLength))
+            return false;
+
+        digestBytes = Convert.FromHexString(digestHex!);
+        return digestBytes.Length == DigestByteLength;
     }
 
     public static bool FixedTimeEqualsAscii(string left, string right)

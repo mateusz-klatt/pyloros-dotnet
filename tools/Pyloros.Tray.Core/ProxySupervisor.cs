@@ -7,45 +7,83 @@ namespace Pyloros.Tray.Core;
 public sealed record ProxyLaunchOptions(
     string ExecutablePath,
     string ConfigPath,
-    IReadOnlyList<string>? ExtraArguments = null);
+    IReadOnlyList<string>? ExtraArguments = null,
+    bool EnableHelloChannel = false);
 
-public sealed class ProxySupervisor : IDisposable
+public sealed class LaunchedProxyProcess : IDisposable
 {
-    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    private readonly object _gate = new();
-    private readonly TrayStateMachine _stateMachine;
-    private Process? _process;
-    private CancellationTokenSource? _readerCts;
-    private Task? _stdoutTask;
-    private bool _disposed;
-    private bool _stopping;
-
-    public ProxySupervisor(TrayStateMachine stateMachine)
+    public LaunchedProxyProcess(
+        Process process,
+        Stream standardOutput,
+        StreamWriter standardInput,
+        Stream standardError,
+        HelloPipeChannel? helloChannel = null,
+        Func<int?>? tryGetExitCode = null,
+        Action? disposeExtra = null)
     {
-        _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
+        Process = process ?? throw new ArgumentNullException(nameof(process));
+        StandardOutput = standardOutput ?? throw new ArgumentNullException(nameof(standardOutput));
+        StandardInput = standardInput ?? throw new ArgumentNullException(nameof(standardInput));
+        StandardError = standardError ?? throw new ArgumentNullException(nameof(standardError));
+        HelloChannel = helloChannel;
+        _tryGetExitCode = tryGetExitCode;
+        _disposeExtra = disposeExtra;
     }
 
-    public event Action<StateTransition>? StateChanged;
+    private readonly Func<int?>? _tryGetExitCode;
+    private readonly Action? _disposeExtra;
 
-    public bool IsRunning
+    public Process Process { get; }
+    public Stream StandardOutput { get; }
+    public StreamWriter StandardInput { get; }
+    public Stream StandardError { get; }
+    public HelloPipeChannel? HelloChannel { get; }
+
+    public int? TryGetExitCode()
     {
-        get
+        if (_tryGetExitCode is not null)
+            return _tryGetExitCode();
+        return Process.HasExited ? Process.ExitCode : null;
+    }
+
+    public void Dispose()
+    {
+        HelloChannel?.Dispose();
+        DisposeQuietly(StandardInput);
+        DisposeQuietly(StandardOutput);
+        DisposeQuietly(StandardError);
+        _disposeExtra?.Invoke();
+        Process.Dispose();
+    }
+
+    private static void DisposeQuietly(IDisposable resource)
+    {
+        try
         {
-            lock (_gate)
-            {
-                return _process is { HasExited: false };
-            }
+            resource.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // Stream may already be closed during process shutdown.
         }
     }
+}
 
-    public void Start(ProxyLaunchOptions options)
+public interface IProxyProcessLauncher
+{
+    LaunchedProxyProcess Start(ProxyLaunchOptions options);
+}
+
+public sealed class DefaultProxyProcessLauncher : IProxyProcessLauncher
+{
+    private static readonly Encoding Utf8NoBom =
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    public LaunchedProxyProcess Start(ProxyLaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (string.IsNullOrWhiteSpace(options.ExecutablePath))
-            throw new ArgumentException("Proxy executable path is required.", nameof(options));
-        if (string.IsNullOrWhiteSpace(options.ConfigPath))
-            throw new ArgumentException("Proxy config path is required.", nameof(options));
+        if (options.EnableHelloChannel)
+            throw new NotSupportedException("The default launcher does not create an authenticated Hello pipe.");
 
         var startInfo = new ProcessStartInfo(options.ExecutablePath)
         {
@@ -74,27 +112,125 @@ public sealed class ProxySupervisor : IDisposable
             startInfo.ArgumentList.Add("3");
         }
 
+        Process process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start the Pyloros proxy process.");
+        return new LaunchedProxyProcess(
+            process,
+            process.StandardOutput.BaseStream,
+            process.StandardInput,
+            process.StandardError.BaseStream);
+    }
+}
+
+public sealed class ProxySupervisor : IDisposable
+{
+    private static readonly Encoding Utf8NoBom =
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private readonly object _gate = new();
+    private readonly TrayStateMachine _stateMachine;
+    private readonly IProxyProcessLauncher _launcher;
+    private readonly IWindowsHelloProvider? _helloProvider;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<nint> _ownerWindowProvider;
+    private readonly string _expectedRpId;
+    private readonly string _expectedOrigin;
+
+    private LaunchedProxyProcess? _launched;
+    private HelloSessionCoordinator? _helloCoordinator;
+    private CancellationTokenSource? _readerCts;
+    private Task? _stdoutTask;
+    private Task? _helloTask;
+    private bool _disposed;
+    private bool _stopping;
+
+    public ProxySupervisor(
+        TrayStateMachine stateMachine,
+        IProxyProcessLauncher? launcher = null,
+        IWindowsHelloProvider? helloProvider = null,
+        Func<DateTimeOffset>? clock = null,
+        Func<nint>? ownerWindowProvider = null,
+        string expectedRpId = HelloPipeProtocol.DefaultRpId,
+        string expectedOrigin = HelloPipeProtocol.DefaultOrigin)
+    {
+        _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
+        _launcher = launcher ?? new DefaultProxyProcessLauncher();
+        _helloProvider = helloProvider;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _ownerWindowProvider = ownerWindowProvider ?? (() => 0);
+        _expectedRpId = expectedRpId ?? throw new ArgumentNullException(nameof(expectedRpId));
+        _expectedOrigin = expectedOrigin ?? throw new ArgumentNullException(nameof(expectedOrigin));
+    }
+
+    public event Action<StateTransition>? StateChanged;
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _launched is { Process.HasExited: false };
+            }
+        }
+    }
+
+    public void Start(ProxyLaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.ExecutablePath))
+            throw new ArgumentException("Proxy executable path is required.", nameof(options));
+        if (string.IsNullOrWhiteSpace(options.ConfigPath))
+            throw new ArgumentException("Proxy config path is required.", nameof(options));
+
         StateTransition starting;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_stopping || _process is not null)
+            if (_stopping || _launched is not null)
                 throw new InvalidOperationException("Proxy process is already running or stopping.");
 
-            Process process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("Could not start the Pyloros proxy process.");
+            LaunchedProxyProcess launched = _launcher.Start(options);
             starting = _stateMachine.MarkStarting();
-            _process = process;
+            _launched = launched;
             _readerCts = new CancellationTokenSource();
             CancellationToken token = _readerCts.Token;
-            _stdoutTask = Task.Run(() => ReadLoopAsync(process, token), token);
-            _ = DrainStderrAsync(process.StandardError.BaseStream, token);
+
+            if (launched.HelloChannel is not null && _helloProvider is not null)
+            {
+                var coordinator = new HelloSessionCoordinator(
+                    launched.HelloChannel,
+                    _helloProvider,
+                    _clock,
+                    _expectedRpId,
+                    _expectedOrigin,
+                    onTestingEnrollment: OnHelloTestingEnrollment,
+                    onProtocolError: _ => OnHelloChannelFatal(launched),
+                    ownerWindowProvider: _ownerWindowProvider);
+                _helloCoordinator = coordinator;
+                _helloTask = Task.Run(() => coordinator.RunReadLoopAsync(token), token);
+            }
+
+            _stdoutTask = Task.Run(() => ReadLoopAsync(launched, token), token);
+            _ = DrainStderrAsync(launched.StandardError, token);
         }
 
         StateChanged?.Invoke(starting);
     }
 
-    public void OnSessionLocked() => ApplyTransition(() => _stateMachine.OnSessionLocked());
+    public void OnSessionLocked()
+    {
+        HelloSessionCoordinator? hello;
+        StateTransition transition;
+        lock (_gate)
+        {
+            hello = _helloCoordinator;
+            transition = _stateMachine.OnSessionLocked();
+            SendOutgoingLocked(transition);
+        }
+        hello?.CancelActive(0, HelloCancellationCause.SessionLocked);
+        StateChanged?.Invoke(transition);
+    }
 
     public void OnSessionUnlocked() => ApplyTransition(() => _stateMachine.OnSessionUnlocked());
 
@@ -110,72 +246,172 @@ public sealed class ProxySupervisor : IDisposable
             return _stateMachine.GetRecentActivity();
     }
 
-    public void RejectRequest(ActiveApproval request) => ApplyTransition(() =>
-        ReferenceEquals(_stateMachine.ActiveApproval, request)
-            ? _stateMachine.RejectRequest(request.RequestId)
-            : _stateMachine.GetState());
+    public void RejectRequest(ActiveApproval request)
+    {
+        HelloSessionCoordinator? hello = null;
+        StateTransition transition;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_stateMachine.ActiveApproval, request)
+                || (_stateMachine.ActiveApproval is { } current && current.RequestId == request.RequestId))
+            {
+                hello = _helloCoordinator;
+                transition = _stateMachine.RejectRequest(request.RequestId);
+            }
+            else
+            {
+                transition = _stateMachine.GetState();
+            }
+            SendOutgoingLocked(transition);
+        }
+        hello?.CancelActive(request.RequestId, HelloCancellationCause.UserRejected);
+        StateChanged?.Invoke(transition);
+    }
 
-    public void RejectHiddenRequest(ActiveApproval request) => ApplyTransition(() =>
-        ReferenceEquals(_stateMachine.ActiveApproval, request)
-            ? _stateMachine.RejectHiddenRequest(request.RequestId)
-            : _stateMachine.GetState());
+    public void RejectHiddenRequest(ActiveApproval request)
+    {
+        HelloSessionCoordinator? hello = null;
+        StateTransition transition;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_stateMachine.ActiveApproval, request)
+                || (_stateMachine.ActiveApproval is { } current && current.RequestId == request.RequestId))
+            {
+                hello = _helloCoordinator;
+                transition = _stateMachine.RejectHiddenRequest(request.RequestId);
+            }
+            else
+            {
+                transition = _stateMachine.GetState();
+            }
+            SendOutgoingLocked(transition);
+        }
+        hello?.CancelActive(request.RequestId, HelloCancellationCause.SessionLocked);
+        StateChanged?.Invoke(transition);
+    }
 
-    public void RejectUncheckedOperation(ActiveApproval request) => ApplyTransition(() =>
-        ReferenceEquals(_stateMachine.ActiveApproval, request)
-            ? _stateMachine.RejectUncheckedOperation(request.RequestId)
-            : _stateMachine.GetState());
+    public void RejectUncheckedOperation(ActiveApproval request)
+    {
+        HelloSessionCoordinator? hello = null;
+        StateTransition transition;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_stateMachine.ActiveApproval, request)
+                || (_stateMachine.ActiveApproval is { } current && current.RequestId == request.RequestId))
+            {
+                hello = _helloCoordinator;
+                transition = _stateMachine.RejectUncheckedOperation(request.RequestId);
+            }
+            else
+            {
+                transition = _stateMachine.GetState();
+            }
+            SendOutgoingLocked(transition);
+        }
+        hello?.CancelActive(request.RequestId, HelloCancellationCause.UserRejected);
+        StateChanged?.Invoke(transition);
+    }
 
     public void AcknowledgeDisplayed(ActiveApproval request, string? displayedOperationDigest = null)
     {
         StateTransition? rejectedTransition = null;
         lock (_gate)
         {
-            if (_process is { } process && ReferenceEquals(_stateMachine.ActiveApproval, request)
+            if (_launched is { } launched
+                && _stateMachine.ActiveApproval is { } active
+                && active.RequestId == request.RequestId
                 && _stateMachine.AcknowledgeDisplayed(
                     request.RequestId, displayedOperationDigest, out rejectedTransition) is { } command
-                && !TrySendCommand(process, command))
+                && !TrySendCommand(launched, command))
             {
-                TerminateProxy(process);
+                TerminateProxy(launched);
             }
         }
         if (rejectedTransition is not null)
             StateChanged?.Invoke(rejectedTransition);
     }
 
-    public async Task StopAsync(TimeSpan? gracefulTimeout = null)
+    public bool ApproveHello(ActiveApproval request, string displayedOperationDigest)
     {
-        Process? process;
-        CancellationTokenSource? cts;
-        Task? stdoutTask;
+        ArgumentNullException.ThrowIfNull(request);
+        StateTransition transition;
+        HelloSessionCoordinator? hello;
+        byte[]? digestBytes;
+        ActiveApproval? approvedSnapshot = null;
+        CancellationToken token;
 
         lock (_gate)
         {
-            process = _process;
+            hello = _helloCoordinator;
+            token = _readerCts?.Token ?? CancellationToken.None;
+            if (hello is null)
+            {
+                transition = _stateMachine.RejectRequest(request.RequestId);
+                SendOutgoingLocked(transition);
+                digestBytes = null;
+            }
+            else
+            {
+                transition = _stateMachine.ApproveHello(request.RequestId, displayedOperationDigest, out digestBytes);
+                SendOutgoingLocked(transition);
+                approvedSnapshot = transition.ActiveApproval;
+            }
+        }
+
+        StateChanged?.Invoke(transition);
+        if (hello is null || digestBytes is null || approvedSnapshot is null)
+            return false;
+
+        _ = Task.Run(async () =>
+        {
+            bool sent = await hello.SendApproveAsync(approvedSnapshot, digestBytes, token).ConfigureAwait(false);
+            if (!sent)
+                RejectRequest(approvedSnapshot);
+        }, CancellationToken.None);
+        return true;
+    }
+
+    public async Task StopAsync(TimeSpan? gracefulTimeout = null)
+    {
+        LaunchedProxyProcess? launched;
+        HelloSessionCoordinator? hello;
+        CancellationTokenSource? cts;
+        Task? stdoutTask;
+        Task? helloTask;
+
+        lock (_gate)
+        {
+            launched = _launched;
+            hello = _helloCoordinator;
             cts = _readerCts;
             stdoutTask = _stdoutTask;
-            if (process is null)
+            helloTask = _helloTask;
+            if (launched is null)
                 return;
             _stopping = true;
-            _process = null;
+            _launched = null;
+            _helloCoordinator = null;
             _readerCts = null;
             _stdoutTask = null;
+            _helloTask = null;
         }
 
         try
         {
-            if (!process.HasExited)
+            hello?.CancelActive(0, HelloCancellationCause.Shutdown);
+            if (!launched.Process.HasExited)
             {
-                TrySendCommand(process, TrayCommand.Shutdown());
-                CloseCommandPipe(process);
+                TrySendCommand(launched, TrayCommand.Shutdown());
+                CloseCommandPipe(launched);
                 using var timeoutCts = new CancellationTokenSource(gracefulTimeout ?? TimeSpan.FromSeconds(3));
                 try
                 {
-                    await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                    await launched.Process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    TerminateProxy(process);
-                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    TerminateProxy(launched);
+                    await launched.Process.WaitForExitAsync().ConfigureAwait(false);
                 }
             }
         }
@@ -186,18 +422,18 @@ public sealed class ProxySupervisor : IDisposable
                 await cts.CancelAsync().ConfigureAwait(false);
                 cts.Dispose();
             }
+            hello?.Dispose();
             if (stdoutTask is not null)
             {
-                try
-                {
-                    await stdoutTask.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    // Expected during cancellation.
-                }
+                try { await stdoutTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { /* Expected during shutdown. */ }
             }
-            process.Dispose();
+            if (helloTask is not null)
+            {
+                try { await helloTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { /* Expected during shutdown. */ }
+            }
+            launched.Dispose();
             StateTransition stopped;
             lock (_gate)
             {
@@ -219,29 +455,52 @@ public sealed class ProxySupervisor : IDisposable
         StopAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
     }
 
+    private void OnHelloTestingEnrollment(ulong requestId)
+    {
+        StateTransition transition;
+        lock (_gate)
+            transition = _stateMachine.MarkHelloTestingEnrollment(requestId);
+        StateChanged?.Invoke(transition);
+    }
+
+    private void OnHelloChannelFatal(LaunchedProxyProcess launched)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_launched, launched))
+                return;
+            TerminateProxy(launched);
+        }
+    }
+
     private void ApplyTransition(Func<StateTransition> update)
     {
         StateTransition transition;
         lock (_gate)
         {
             transition = update();
-            if (transition.OutgoingCommand is { } command && _process is { } process
-                && !TrySendCommand(process, command))
-            {
-                TerminateProxy(process);
-            }
+            SendOutgoingLocked(transition);
         }
         StateChanged?.Invoke(transition);
     }
 
-    private async Task ReadLoopAsync(Process process, CancellationToken token)
+    private void SendOutgoingLocked(StateTransition transition)
+    {
+        if (transition.OutgoingCommand is { } command && _launched is { } launched
+            && !TrySendCommand(launched, command))
+        {
+            TerminateProxy(launched);
+        }
+    }
+
+    private async Task ReadLoopAsync(LaunchedProxyProcess launched, CancellationToken token)
     {
         const string closedStream = "proxy event stream closed";
         const int usageError = 2;
         string error = closedStream;
         try
         {
-            var stream = process.StandardOutput.BaseStream;
+            Stream stream = launched.StandardOutput;
             byte[] buffer = new byte[1024];
             byte[] line = new byte[TrayProtocol.MaxLineLength + 1]; // Optional CR before LF.
             int length = 0;
@@ -260,7 +519,7 @@ public sealed class ProxySupervisor : IDisposable
                             throw new InvalidDataException("Malformed proxy event.");
                         }
 
-                        HandleProxyEvent(process, proxyEvent);
+                        HandleProxyEvent(launched, proxyEvent);
                         length = 0;
                     }
                     else
@@ -271,7 +530,7 @@ public sealed class ProxySupervisor : IDisposable
                     }
                 }
             }
-            if (await WaitForExitCodeAsync(process, token).ConfigureAwait(false) == usageError)
+            if (await WaitForExitCodeAsync(launched, token).ConfigureAwait(false) == usageError)
                 error = "pylorosctl.exe does not support this tray; install both from the same release";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -288,32 +547,37 @@ public sealed class ProxySupervisor : IDisposable
         }
 
         StateTransition stopped;
+        HelloSessionCoordinator? hello;
         lock (_gate)
         {
-            if (!ReferenceEquals(_process, process))
+            if (!ReferenceEquals(_launched, launched))
                 return;
 
-            TerminateProxy(process);
+            TerminateProxy(launched);
+            hello = _helloCoordinator;
+            _helloCoordinator = null;
             _readerCts!.Cancel();
             _readerCts.Dispose();
             _readerCts = null;
             _stdoutTask = null;
-            _process = null;
-            process.Dispose();
+            _helloTask = null;
+            _launched = null;
             stopped = _stateMachine.MarkStopped(error);
         }
+        hello?.Dispose();
+        launched.Dispose();
         StateChanged?.Invoke(stopped);
     }
 
     // A proxy that closed its output normally exits at once. Null means that it still runs.
-    private static async Task<int?> WaitForExitCodeAsync(Process process, CancellationToken token)
+    private static async Task<int?> WaitForExitCodeAsync(LaunchedProxyProcess launched, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         try
         {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return process.ExitCode;
+            await launched.Process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            return launched.TryGetExitCode();
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -321,17 +585,25 @@ public sealed class ProxySupervisor : IDisposable
         }
     }
 
-    private void HandleProxyEvent(Process process, ProxyEvent proxyEvent)
+    private void HandleProxyEvent(LaunchedProxyProcess launched, ProxyEvent proxyEvent)
     {
         StateTransition transition;
+        HelloSessionCoordinator? hello;
         lock (_gate)
         {
-            if (!ReferenceEquals(_process, process))
+            if (!ReferenceEquals(_launched, launched))
                 return;
+            hello = _helloCoordinator;
             transition = _stateMachine.HandleEvent(proxyEvent);
-            if (transition.OutgoingCommand is { } command && !TrySendCommand(process, command))
+            if (transition.OutgoingCommand is { } command && !TrySendCommand(launched, command))
                 throw new IOException("Proxy command stream closed.");
         }
+
+        if (proxyEvent.Kind is ProxyEventKind.Approved or ProxyEventKind.Rejected or ProxyEventKind.Expired or ProxyEventKind.Failed)
+            hello?.OnRequestEnded(proxyEvent.RequestId, approved: proxyEvent.Kind == ProxyEventKind.Approved);
+        else if (proxyEvent.Kind == ProxyEventKind.Requested && transition.OutgoingCommand?.Kind == TrayCommandKind.Reject)
+            hello?.CancelActive(proxyEvent.RequestId, HelloCancellationCause.UserRejected);
+
         StateChanged?.Invoke(transition);
     }
 
@@ -347,41 +619,41 @@ public sealed class ProxySupervisor : IDisposable
         }
     }
 
-    private static bool TrySendCommand(Process process, TrayCommand command)
+    private static bool TrySendCommand(LaunchedProxyProcess launched, TrayCommand command)
     {
         try
         {
-            if (process.HasExited)
+            if (launched.Process.HasExited)
                 return false;
-            process.StandardInput.WriteLine(TrayProtocol.FormatCommand(command));
-            process.StandardInput.Flush();
+            launched.StandardInput.WriteLine(TrayProtocol.FormatCommand(command));
+            launched.StandardInput.Flush();
             return true;
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
         {
             return false;
         }
     }
 
-    private static void CloseCommandPipe(Process process)
+    private static void CloseCommandPipe(LaunchedProxyProcess launched)
     {
         try
         {
-            process.StandardInput.Close();
+            launched.StandardInput.Close();
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
         {
             // The input pipe is already unusable.
         }
     }
 
-    private static void TerminateProxy(Process process)
+    private static void TerminateProxy(LaunchedProxyProcess launched)
     {
-        CloseCommandPipe(process);
+        CloseCommandPipe(launched);
         try
         {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
+            if (!launched.Process.HasExited)
+                launched.Process.Kill(entireProcessTree: true);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {

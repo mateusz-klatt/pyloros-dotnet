@@ -31,7 +31,8 @@ internal static class Program
 
         var launchOptions = new ProxyLaunchOptions(
             ExecutablePath: proxyExe ?? defaultProxyExe,
-            ConfigPath: configPath ?? defaultConfigPath);
+            ConfigPath: configPath ?? defaultConfigPath,
+            EnableHelloChannel: true);
 
         bool allowAutostart = proxyExe is null
             || string.Equals(proxyExe, defaultProxyExe, StringComparison.OrdinalIgnoreCase);

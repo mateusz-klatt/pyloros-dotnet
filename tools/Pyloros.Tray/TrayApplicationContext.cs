@@ -49,7 +49,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _stoppedIcon = CreateStatusIcon(Color.FromArgb(0xB8, 0x3A, 0x3A));
 
         _autostart = new AutostartManager(new RegistryRunKeyStore());
-        _supervisor = new ProxySupervisor(new TrayStateMachine());
+        _supervisor = new ProxySupervisor(
+            new TrayStateMachine(),
+            new ConstrainedProcessLauncher(),
+            new WindowsHelloProvider(),
+            ownerWindowProvider: GetActiveDialogHandle);
         _supervisor.StateChanged += OnSupervisorStateChanged;
 
         _statusItem = new ToolStripMenuItem("Status: Stopped") { Enabled = false };
@@ -353,13 +357,21 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (ReferenceEquals(_dialogApproval, approval))
             return;
 
+        if (_dialogApproval is not null && approval is not null && _dialogApproval.RequestId == approval.RequestId)
+        {
+            _dialogApproval = approval;
+            if (approval.Method == ApprovalMethod.Hello)
+                _approvalDialog?.UpdateHelloPhase(approval.HelloPhase);
+            return;
+        }
+
         _approvalDialog?.ClearAndClose();
         _approvalDialog?.Dispose();
         _approvalDialog = null;
         _dialogApproval = approval;
         if (approval is null)
             return;
-        if (!SessionAccess.IsActiveAndUnlocked())
+        if (!IsSessionEligibleForApproval(approval))
         {
             _supervisor.OnSessionLocked();
             return;
@@ -372,7 +384,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             {
                 _dialogApproval = null;
                 _supervisor.RejectUncheckedOperation(approval);
-            });
+            },
+            onApprove: approval.Method == ApprovalMethod.Hello
+                ? digest => OnHelloApproved(approval, digest)
+                : null);
         if (dialog is null)
             return;
 
@@ -394,10 +409,27 @@ internal sealed class TrayApplicationContext : ApplicationContext
         dialog.Activate();
     }
 
+    private void OnHelloApproved(ActiveApproval approval, string displayedDigest)
+    {
+        if (!IsSessionEligibleForApproval(approval) || !SessionAccess.IsOnInputDesktop())
+        {
+            _supervisor.OnSessionLocked();
+            return;
+        }
+
+        if (!_supervisor.ApproveHello(approval, displayedDigest))
+        {
+            _approvalDialog?.ClearAndClose();
+            _approvalDialog?.Dispose();
+            _approvalDialog = null;
+            _dialogApproval = null;
+        }
+    }
+
     private bool AcknowledgeDialog(ActiveApproval approval, ApprovalDialog dialog)
     {
         dialog.Refresh();
-        if (!dialog.Visible || !SessionAccess.IsActiveAndUnlocked())
+        if (!dialog.Visible || !IsSessionEligibleForApproval(approval))
         {
             _supervisor.OnSessionLocked();
             return false;
@@ -411,6 +443,28 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _dialogApproval = null;
                 _supervisor.RejectUncheckedOperation(approval);
             });
+    }
+
+    private static bool IsSessionEligibleForApproval(ActiveApproval approval) =>
+        approval.Method == ApprovalMethod.Hello
+            ? SessionAccess.IsLocalInteractiveSession()
+            : SessionAccess.IsActiveAndUnlocked();
+
+    private nint GetActiveDialogHandle()
+    {
+        if (_disposed)
+            return 0;
+        if (!_uiMarshaler.InvokeRequired)
+            return _approvalDialog is { IsDisposed: false, IsHandleCreated: true } d ? d.Handle : 0;
+        try
+        {
+            return (nint)_uiMarshaler.Invoke(() =>
+                _approvalDialog is { IsDisposed: false, IsHandleCreated: true } d ? d.Handle : 0);
+        }
+        catch (InvalidOperationException)
+        {
+            return 0;
+        }
     }
 
     /// <summary>
@@ -436,9 +490,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     internal static ApprovalDialog? CreateVerifiedApprovalDialog(
         ActiveApproval approval,
         Action onReject,
-        Action onCheckFailed)
+        Action onCheckFailed,
+        Action<string>? onApprove = null,
+        Func<DateTimeOffset>? clock = null,
+        TimeSpan? approveGuardDuration = null)
     {
-        var dialog = new ApprovalDialog(approval, onReject);
+        var dialog = new ApprovalDialog(approval, onReject, onApprove, clock, approveGuardDuration);
         if (!dialog.TryComputeDisplayedOperationDigest(out _))
         {
             dialog.ClearAndClose();

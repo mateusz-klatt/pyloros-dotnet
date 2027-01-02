@@ -10,6 +10,14 @@ public enum ProxyStatus
     Error,
 }
 
+public enum HelloApprovalPhase
+{
+    WaitingDisplay,
+    WaitingUserApprove,
+    PromptingHello,
+    TestingEnrollment,
+}
+
 public sealed record ActiveApproval(
     ulong RequestId,
     string ClientHost,
@@ -17,7 +25,11 @@ public sealed record ActiveApproval(
     DateTimeOffset ExpiresAtUtc,
     int Protocol = 3,
     PamOperation? Operation = null,
-    string? OperationDigest = null);
+    string? OperationDigest = null,
+    ApprovalMethod Method = ApprovalMethod.Card,
+    ApprovalPurpose Purpose = ApprovalPurpose.Authenticate,
+    HelloEnrollOperation? EnrollOperation = null,
+    HelloApprovalPhase HelloPhase = HelloApprovalPhase.WaitingDisplay);
 
 public sealed record ActivityEntry(
     DateTimeOffset TimestampUtc,
@@ -195,11 +207,92 @@ public sealed class TrayStateMachine
             return TrayCommand.Displayed(requestId, verified);
         }
 
+        if (active.Protocol == 5 && active.Method == ApprovalMethod.Hello)
+        {
+            if (!TryVerifyActiveHelloDigest(active, displayedOperationDigest, out string? verified))
+                return RejectUncheckedActive(active, out rejectedTransition);
+
+            _displayedRequestId = requestId;
+            _activeApproval = active with { HelloPhase = HelloApprovalPhase.WaitingUserApprove };
+            return TrayCommand.Displayed(requestId, verified);
+        }
+
         if (displayedOperationDigest is not null || active.Operation is not null || active.OperationDigest is not null)
             return RejectUncheckedActive(active, out rejectedTransition);
 
         _displayedRequestId = requestId;
         return TrayCommand.Displayed(requestId);
+    }
+
+    public StateTransition ApproveHello(
+        ulong requestId,
+        string? displayedOperationDigest,
+        out byte[]? verifiedDigestBytes)
+    {
+        verifiedDigestBytes = null;
+        if (_sessionLocked || _status != ProxyStatus.Running
+            || _activeApproval is not { } active || active.RequestId != requestId
+            || active.Protocol != 5 || active.Method != ApprovalMethod.Hello
+            || _displayedRequestId != requestId
+            || active.HelloPhase != HelloApprovalPhase.WaitingUserApprove
+            || active.ExpiresAtUtc <= _clock())
+        {
+            return Snapshot(null);
+        }
+
+        if (!TryVerifyActiveHelloDigest(active, displayedOperationDigest, out string? verified)
+            || !OperationBinding.TryDecodeDigestHex(verified, out byte[] digestBytes))
+        {
+            _ = RejectUncheckedActive(active, out StateTransition rejectedTransition);
+            return rejectedTransition;
+        }
+
+        _activeApproval = active with { HelloPhase = HelloApprovalPhase.PromptingHello };
+        verifiedDigestBytes = digestBytes;
+        Record(active.Purpose == ApprovalPurpose.Enroll
+            ? $"Approved Windows Hello key registration for {active.ClientHost}."
+            : $"Approved Windows Hello prompt for {active.ClientHost}.");
+        return Snapshot(null);
+    }
+
+    public StateTransition MarkHelloTestingEnrollment(ulong requestId)
+    {
+        if (_activeApproval is { } active
+            && active.RequestId == requestId
+            && active.Method == ApprovalMethod.Hello
+            && active.Purpose == ApprovalPurpose.Enroll
+            && active.HelloPhase == HelloApprovalPhase.PromptingHello)
+        {
+            _activeApproval = active with { HelloPhase = HelloApprovalPhase.TestingEnrollment };
+            Record($"Testing new Windows Hello key for {active.ClientHost}.");
+        }
+        return Snapshot(null);
+    }
+
+    private static bool TryVerifyActiveHelloDigest(
+        ActiveApproval active,
+        string? displayedOperationDigest,
+        out string? verified)
+    {
+        verified = null;
+        if (active.OperationDigest is null)
+            return false;
+
+        if (active.Purpose == ApprovalPurpose.Authenticate)
+        {
+            return active.Operation is not null
+                && OperationBinding.TryVerifyDigest(active.Operation, displayedOperationDigest, out verified)
+                && OperationBinding.FixedTimeEqualsAscii(verified!, active.OperationDigest);
+        }
+
+        if (active.Purpose == ApprovalPurpose.Enroll)
+        {
+            return active.EnrollOperation is not null
+                && OperationBinding.TryVerifyEnrollDigest(active.EnrollOperation, displayedOperationDigest, out verified)
+                && OperationBinding.FixedTimeEqualsAscii(verified!, active.OperationDigest);
+        }
+
+        return false;
     }
 
     public StateTransition HandleEvent(ProxyEvent proxyEvent)
@@ -222,7 +315,8 @@ public sealed class TrayStateMachine
                 _activeApproval = null;
                 _displayedRequestId = 0;
                 _waitsForAnotherTap = false;
-                if (!TryValidateRequestedOperation(proxyEvent, out PamOperation? operation, out string? verifiedDigest))
+                if (!TryValidateRequestedOperation(
+                    proxyEvent, out PamOperation? operation, out HelloEnrollOperation? enrollOp, out string? verifiedDigest))
                 {
                     string notice = FormatOperationCheckFailedNotice(proxyEvent.ClientHost!);
                     Record(notice);
@@ -240,9 +334,17 @@ public sealed class TrayStateMachine
                     _clock().AddMilliseconds(proxyEvent.RemainingMs),
                     proxyEvent.Protocol,
                     operation,
-                    verifiedDigest);
-                // Omit operation fields from recent activity history.
-                Record($"Approval requested by {proxyEvent.ClientHost}.");
+                    verifiedDigest,
+                    proxyEvent.Method,
+                    proxyEvent.Purpose,
+                    enrollOp,
+                    HelloApprovalPhase.WaitingDisplay);
+                // Omit operation fields, codes and identifiers from recent activity history (U8, D1).
+                Record(proxyEvent.Method == ApprovalMethod.Hello
+                    ? (proxyEvent.Purpose == ApprovalPurpose.Enroll
+                        ? $"Windows Hello key registration requested by {proxyEvent.ClientHost}."
+                        : $"Windows Hello approval requested by {proxyEvent.ClientHost}.")
+                    : $"Approval requested by {proxyEvent.ClientHost}.");
                 return Snapshot(null);
 
             case ProxyEventKind.Approved:
@@ -280,24 +382,57 @@ public sealed class TrayStateMachine
     private static bool TryValidateRequestedOperation(
         ProxyEvent proxyEvent,
         out PamOperation? operation,
+        out HelloEnrollOperation? enrollOperation,
         out string? verifiedDigest)
     {
         operation = null;
+        enrollOperation = null;
         verifiedDigest = null;
         if (proxyEvent.OperationCheckFailed)
             return false;
 
         if (proxyEvent.Protocol is 2 or 3)
-            return proxyEvent.Operation is null && proxyEvent.OperationDigest is null;
+        {
+            return proxyEvent.Method == ApprovalMethod.Card
+                && proxyEvent.Operation is null
+                && proxyEvent.EnrollOperation is null
+                && proxyEvent.OperationDigest is null;
+        }
 
-        if (proxyEvent.Protocol != 4)
-            return false;
+        if (proxyEvent.Protocol == 4)
+        {
+            if (proxyEvent.Method != ApprovalMethod.Card || proxyEvent.EnrollOperation is not null)
+                return false;
+            if (!OperationBinding.TryVerifyDigest(proxyEvent.Operation, proxyEvent.OperationDigest, out verifiedDigest))
+                return false;
+            operation = proxyEvent.Operation;
+            return true;
+        }
 
-        if (!OperationBinding.TryVerifyDigest(proxyEvent.Operation, proxyEvent.OperationDigest, out verifiedDigest))
-            return false;
+        if (proxyEvent.Protocol == 5 && proxyEvent.Method == ApprovalMethod.Hello)
+        {
+            if (proxyEvent.Purpose == ApprovalPurpose.Authenticate)
+            {
+                if (proxyEvent.EnrollOperation is not null)
+                    return false;
+                if (!OperationBinding.TryVerifyDigest(proxyEvent.Operation, proxyEvent.OperationDigest, out verifiedDigest))
+                    return false;
+                operation = proxyEvent.Operation;
+                return true;
+            }
 
-        operation = proxyEvent.Operation;
-        return true;
+            if (proxyEvent.Purpose == ApprovalPurpose.Enroll)
+            {
+                if (proxyEvent.Operation is not null)
+                    return false;
+                if (!OperationBinding.TryVerifyEnrollDigest(proxyEvent.EnrollOperation, proxyEvent.OperationDigest, out verifiedDigest))
+                    return false;
+                enrollOperation = proxyEvent.EnrollOperation;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private TrayCommand RejectUncheckedActive(ActiveApproval active, out StateTransition rejectedTransition)

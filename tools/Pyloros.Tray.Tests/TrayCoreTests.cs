@@ -490,6 +490,8 @@ internal static class FakeProxyEntry
 
     internal static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] is "--hello-pipe-probe" or "--hello-e2e-proxy")
+            return ConstrainedProcessLauncherTests.RunProbe(args);
         if (args is ["--invalid-proxy"])
         {
             Console.Out.Write(new string('a', TrayProtocol.MaxLineLength + 2));
