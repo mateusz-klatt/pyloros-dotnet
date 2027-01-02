@@ -88,14 +88,17 @@ If one of these fails, or something cannot be read, `Load` throws an
 `UnauthorizedAccessException` that names the path and the reason. A missing file is a
 `FileNotFoundException`. Nothing was loaded in both cases, so the program can try again.
 
-After the load, the path must still lead to the same file. If an update replaces it in that
-moment, no later call can use Pyloros in this process.
+After the load, the path must still lead to the same file with the same mode,
+owner, device, inode, size and modification time. If an update replaces or
+overwrites it in place in that moment, no later call can use Pyloros in this
+process.
 
 On Linux the check uses `statx`, which glibc has since version 2.28. With an older one, `Load`
 throws an `EntryPointNotFoundException`. The released libraries need glibc 2.38 anyway.
 
-Version 1.5.1 and older did not check owners, permissions and access lists. A program that
-worked with them may have to move its library.
+Version 1.5.1 and older did not check owners, permissions, access lists, or size
+and modification time after loading. A program that worked with them may have
+to move its library.
 
 ### Where to put the library
 

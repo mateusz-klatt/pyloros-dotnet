@@ -139,8 +139,10 @@ Without them, the workflow stops before it signs anything.
 ## Release steps
 
 1. Publish the Pyloros release that provides `pylorosctl.exe`. The workflow
-   cannot use a draft. It needs a release newer than 1.4.0: the tray starts
-   `serve-proxy` with `--jsonl-events 3`, and 1.4.0 does not support level 3.
+   cannot use a draft. It needs Pyloros 1.6.0 or newer: the tray starts
+   `serve-proxy` with `--jsonl-events 4` and inherited anonymous pipe handles
+   (`--hello-in-handle` and `--hello-out-handle`), which older releases do not
+   support.
 2. Run **Release Windows tray** with the tray `version` and the `core_version`.
    The workflow verifies that `.NET CI` passed on the exact `master` commit
    (`scripts/check_release_ci.py`) and checks the provenance and signature of

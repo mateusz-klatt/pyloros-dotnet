@@ -47,7 +47,7 @@ pamtester: successfully authenticated
 `Pyloros.Tray` launches:
 
 ```text
-pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl --jsonl-events 3
+pylorosctl.exe serve-proxy --config <path> --approval-mode jsonl --jsonl-events 4 --hello-in-handle <handle> --hello-out-handle <handle>
 ```
 
 UTF-8 JSON Lines (one object per line, max 4096 bytes):
@@ -56,7 +56,7 @@ UTF-8 JSON Lines (one object per line, max 4096 bytes):
   - `{"type":"ready","listen":"0.0.0.0:8443"}`
   - `{"type":"requested","id":1,"client":"holzera","code":"ABCD-EFGH","remaining_ms":15000,"protocol":3}`
   - `{"type":"requested","id":2,"client":"holzera","code":"7K3M-9QXA","remaining_ms":15000,"protocol":4,"op":{"kind":"pam","service":"sudo","account":"alice","requester":"alice","tty":"/dev/pts/3"},"op_digest":"348cfed938fa6eab6401596be7f8301c378936801d6e1517f7220159c3c353b7"}`
-    (`protocol` is `2`, `3`, or `4`; `op` and `op_digest` appear only for protocol 4)
+    (`protocol` is `2`, `3`, `4`, or `5`; `op` and `op_digest` appear for protocols `4` and `5`, and protocol `5` adds `"method":"hello"` and `"purpose":"auth"` or `"enroll"` with `op: {"kind":"enroll","account":"..."}` for enrollment)
   - `{"type":"approved","id":1,"client":"holzera"}`
   - `{"type":"rejected","id":1,"client":"holzera"}`
   - `{"type":"expired","id":1,"client":"holzera"}`
@@ -91,6 +91,20 @@ ordinary window and the tray does not notice it. Closing the dialog rejects the
 request. The tray stops its child proxy if the event stream ends unexpectedly or
 contains invalid data.
 
+For protocol 5 (Windows Hello), the tray additionally uses the inherited
+anonymous pipe handles (`--hello-in-handle` / `--hello-out-handle`, restricted
+via `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Enable Hello per client with
+repeatable `allow_windows_hello = <host_alias>` entries in `proxy.conf`
+(recommended `request_timeout_ms = 35000`); `Pyloros.Tray` 1.6.0 has no UI
+toggle or manual Hello key-deletion button. The dialog shows **Approve** with
+no initial focus, no implicit `Enter` activation, and a 1-second guard delay;
+it re-verifies `op_digest` before calling Windows Hello, refuses Remote Desktop
+sessions, and attempts to delete newly created credentials automatically if an
+enrollment fails or is cancelled. Hardware protection of 1.6.0 Hello keys is
+not verified. See the
+[Pyloros Windows Hello guide](https://github.com/mateusz-klatt/pyloros/blob/master/docs/windows-hello.md)
+(available with Pyloros 1.6.0).
+
 ## Windows package
 
 The **Windows tray package** GitHub Actions workflow runs the tray tests on
@@ -100,10 +114,11 @@ application. `REVISION.txt` records the source commit used to build the ZIP.
 
 Download and unpack the Pyloros command-line tool separately. The tray
 requires an existing proxy configuration and a build of `pylorosctl.exe` that
-supports `serve-proxy --jsonl-events 3`. Pyloros 1.4.0 and older do not support
-level 3. The tray cannot use them and shows `Error (pylorosctl.exe does not
-support this tray; install both from the same release)`. Check the proxy build
-before launching the tray.
+supports `serve-proxy --jsonl-events 4` and the `--hello-in-handle` /
+`--hello-out-handle` flags (Pyloros 1.6.0 or newer). Older releases do not
+support level 4. The tray cannot use them and shows `Error (pylorosctl.exe does
+not support this tray; install both from the same release)`. Check the proxy
+build before launching the tray.
 
 ```powershell
 .\pylorosctl.exe serve-proxy --help
