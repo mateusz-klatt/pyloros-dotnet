@@ -16,13 +16,14 @@ internal static partial class UnixLoaderInterop
     // <linux/stat.h>. Unlike struct stat, this layout is the same on every architecture.
     internal const int CurrentDirectory = -100; // AT_FDCWD
     internal const int LinuxNoFollow = 0x100; // AT_SYMLINK_NOFOLLOW
-    internal const uint LinuxFields = 0x1 | 0x2 | 0x8 | 0x100; // STATX_TYPE, MODE, UID, INO
+    internal const uint LinuxFields = 0x1 | 0x2 | 0x8 | 0x40 | 0x100 | 0x200; // STATX_TYPE, MODE, UID, MTIME, INO, SIZE
 
-    // <sys/attr.h>. macOS returns exactly the requested fields, in the order of their bits.
+    // <sys/attr.h>. macOS returns exactly the requested fields, in the order of their bits within each group.
     internal const ushort AttributeGroups = 5; // ATTR_BIT_MAP_COUNT
     internal const uint MacNoFollow = 0x1; // FSOPT_NOFOLLOW
-    // ATTR_CMN_RETURNED_ATTRS, DEVID, OBJTYPE, OWNERID, ACCESSMASK, FILEID
-    internal const uint MacFields = 0x80000000 | 0x2 | 0x8 | 0x8000 | 0x20000 | 0x02000000;
+    // ATTR_CMN_RETURNED_ATTRS, DEVID, OBJTYPE, MODTIME, OWNERID, ACCESSMASK, FILEID
+    internal const uint MacFields = 0x80000000 | 0x2 | 0x8 | 0x400 | 0x8000 | 0x20000 | 0x02000000;
+    internal const uint MacFileFields = 0x200; // ATTR_FILE_DATALENGTH
     internal const uint MacFile = 1; // VREG
     internal const uint MacDirectory = 2; // VDIR
 
@@ -39,6 +40,9 @@ internal static partial class UnixLoaderInterop
         [FieldOffset(20)] internal uint Owner;
         [FieldOffset(28)] internal ushort Mode;
         [FieldOffset(32)] internal ulong Inode;
+        [FieldOffset(40)] internal ulong Size;
+        [FieldOffset(112)] internal long ModifiedSeconds;
+        [FieldOffset(120)] internal uint ModifiedNanoseconds;
         [FieldOffset(136)] internal uint DeviceMajor;
         [FieldOffset(140)] internal uint DeviceMinor;
     }
@@ -66,9 +70,12 @@ internal static partial class UnixLoaderInterop
         internal uint ForkFields;
         internal uint Device;
         internal uint Type;
+        internal long ModifiedSeconds;
+        internal long ModifiedNanoseconds;
         internal uint Owner;
         internal uint Mode;
         internal ulong Inode;
+        internal long Size;
     }
 
     [LibraryImport(LinuxLibrary, EntryPoint = "geteuid")]

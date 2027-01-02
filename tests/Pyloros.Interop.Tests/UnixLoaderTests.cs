@@ -96,7 +96,9 @@ public sealed class UnixLoaderTests : IDisposable
     [InlineData(501u, 0u, AnotherOwner)]
     public void OwnerIsComparedWithTheEffectiveUser(uint owner, uint user, string? problem)
     {
-        var entry = new UnixEntry(UnixNativeLibrary.FileType | (uint)OnlyOwnerWrites, owner, Device: 1, Inode: 1);
+        var entry = new UnixEntry(
+            UnixNativeLibrary.FileType | (uint)OnlyOwnerWrites, owner, Device: 1, Inode: 1,
+            Size: 1, ModifiedSeconds: 1, ModifiedNanoseconds: 0);
         Assert.Equal(problem, UnixNativeLibrary.FindProblem(entry, UnixNativeLibrary.FileType, user));
     }
 
@@ -194,6 +196,38 @@ public sealed class UnixLoaderTests : IDisposable
         File.CreateSymbolicLink(first, "second");
         File.CreateSymbolicLink(Path.Combine(_above, "second"), "first");
         Assert.Throws<IOException>(() => UnixNativeLibrary.ResolvePath(first));
+    }
+
+    [UnixFact]
+    public void OverwrittenLibraryWithSameInodeIsRefused()
+    {
+        UnixEntry verified = UnixNativeLibrary.VerifyLocation(_library);
+        UnixNativeLibrary.VerifyUnchanged(_library, verified);
+
+        // Same file, new timestamp only.
+        DateTime originalTime = File.GetLastWriteTimeUtc(_library);
+        File.SetLastWriteTimeUtc(_library, originalTime.AddSeconds(2));
+        UnixEntry retimed = UnixNativeLibrary.VerifyLocation(_library);
+        Assert.Equal(verified.Inode, retimed.Inode);
+        Assert.Equal(verified.Size, retimed.Size);
+        Assert.NotEqual(verified.ModifiedSeconds, retimed.ModifiedSeconds);
+        Assert.Throws<BadImageFormatException>(() => UnixNativeLibrary.VerifyUnchanged(_library, verified));
+
+        // Same file and timestamp, new size only.
+        using (FileStream stream = new(_library, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            stream.Seek(0, SeekOrigin.End);
+            stream.WriteByte(0);
+        }
+        File.SetLastWriteTimeUtc(_library, originalTime);
+        UnixEntry resized = UnixNativeLibrary.VerifyLocation(_library);
+        Assert.Equal(verified.Inode, resized.Inode);
+        Assert.Equal(verified.Size + 1, resized.Size);
+        Assert.Throws<BadImageFormatException>(() => UnixNativeLibrary.VerifyUnchanged(_library, verified));
+
+        // Synthetic sub-second change (filesystems vary in timestamp precision).
+        Assert.Throws<BadImageFormatException>(() =>
+            UnixNativeLibrary.VerifyUnchanged(_library, resized with { ModifiedNanoseconds = resized.ModifiedNanoseconds + 1 }));
     }
 
     [UnixFact]
