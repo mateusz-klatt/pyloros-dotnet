@@ -24,6 +24,7 @@ public sealed class HelloSessionCoordinator : IDisposable
     private readonly object _gate = new();
     private ActiveApproval? _approvedRequest;
     private bool _makeCredentialCompleted;
+    private bool _assertionConsumed;
     private byte[]? _pendingEnrolledCredentialId;
     private OperationState? _activeOperation;
     private bool _disposed;
@@ -58,14 +59,17 @@ public sealed class HelloSessionCoordinator : IDisposable
         if (approval.Protocol != 5 || approval.Method != ApprovalMethod.Hello)
             return false;
 
+        byte[]? orphanToDelete;
         lock (_gate)
         {
             if (_disposed)
                 return false;
-            CleanupOrphanCredentialLocked();
+            orphanToDelete = TakeOrphanCredentialLocked();
             _approvedRequest = approval;
             _makeCredentialCompleted = false;
+            _assertionConsumed = false;
         }
+        TryDeleteSafe(orphanToDelete);
 
         try
         {
@@ -84,12 +88,14 @@ public sealed class HelloSessionCoordinator : IDisposable
     public void CancelActive(ulong requestId, HelloCancellationCause cause)
     {
         OperationState? op;
+        byte[]? orphanToDelete;
         lock (_gate)
         {
             if (_approvedRequest is { } approved && (requestId == 0 || approved.RequestId == requestId))
             {
                 _approvedRequest = null;
                 _makeCredentialCompleted = false;
+                _assertionConsumed = false;
             }
             op = _activeOperation;
             if (op is not null && (requestId == 0 || op.RequestId == requestId))
@@ -101,20 +107,23 @@ public sealed class HelloSessionCoordinator : IDisposable
             {
                 op = null;
             }
-            CleanupOrphanCredentialLocked();
+            orphanToDelete = TakeOrphanCredentialLocked();
         }
         op?.CancelSafe();
+        TryDeleteSafe(orphanToDelete);
     }
 
     public void OnRequestEnded(ulong requestId, bool approved)
     {
         OperationState? op = null;
+        byte[]? orphanToDelete = null;
         lock (_gate)
         {
             if (_approvedRequest is { } current && current.RequestId == requestId)
             {
                 _approvedRequest = null;
                 _makeCredentialCompleted = false;
+                _assertionConsumed = false;
             }
             if (_activeOperation is { } running && running.RequestId == requestId)
             {
@@ -125,9 +134,10 @@ public sealed class HelloSessionCoordinator : IDisposable
             if (approved)
                 _pendingEnrolledCredentialId = null;
             else
-                CleanupOrphanCredentialLocked();
+                orphanToDelete = TakeOrphanCredentialLocked();
         }
         op?.CancelSafe();
+        TryDeleteSafe(orphanToDelete);
     }
 
     public async Task RunReadLoopAsync(CancellationToken cancellationToken)
@@ -195,6 +205,7 @@ public sealed class HelloSessionCoordinator : IDisposable
             frame.RpId,
             frame.Origin,
             allowedCredentialId: null,
+            enrollAccount: frame.Account,
             frame.RemainingMs,
             loopToken,
             out OperationState? op,
@@ -273,18 +284,24 @@ public sealed class HelloSessionCoordinator : IDisposable
             return;
         }
 
+        bool savedPending;
         lock (_gate)
         {
             if (_approvedRequest is { } approved && approved.RequestId == frame.RequestId)
             {
                 _makeCredentialCompleted = true;
                 _pendingEnrolledCredentialId = [.. outcome.CredentialId];
+                savedPending = true;
             }
             else
             {
-                TryDeleteSafe(outcome.CredentialId);
-                return;
+                savedPending = false;
             }
+        }
+        if (!savedPending)
+        {
+            TryDeleteSafe(outcome.CredentialId);
+            return;
         }
 
         await TryWriteFrameAsync(
@@ -300,6 +317,7 @@ public sealed class HelloSessionCoordinator : IDisposable
             frame.RpId,
             frame.Origin,
             frame.AllowedCredentialId,
+            enrollAccount: null,
             frame.RemainingMs,
             loopToken,
             out OperationState? op,
@@ -400,6 +418,7 @@ public sealed class HelloSessionCoordinator : IDisposable
         string rpId,
         string origin,
         byte[]? allowedCredentialId,
+        string? enrollAccount,
         uint proxyRemainingMs,
         CancellationToken loopToken,
         out OperationState? operation,
@@ -444,24 +463,37 @@ public sealed class HelloSessionCoordinator : IDisposable
             bool isPossessionTest = false;
             if (isMakeCredential)
             {
-                if (approved.Purpose != ApprovalPurpose.Enroll || _makeCredentialCompleted)
+                if (approved.Purpose != ApprovalPurpose.Enroll
+                    || _makeCredentialCompleted
+                    || approved.EnrollOperation is null
+                    || !string.Equals(enrollAccount, approved.EnrollOperation.Account, StringComparison.Ordinal))
                 {
                     failureStatus = HelloStatus.Error;
                     return false;
                 }
             }
-            else if (approved.Purpose == ApprovalPurpose.Enroll)
+            else
             {
-                // R3/R4: possession test only immediately after Step 1 MakeCredential, for the exact new credential ID.
-                if (!_makeCredentialCompleted
-                    || _pendingEnrolledCredentialId is null
-                    || allowedCredentialId is null
-                    || !allowedCredentialId.AsSpan().SequenceEqual(_pendingEnrolledCredentialId))
+                // U2 / U3: one Approve click authorizes at most one assertion prompt (auth or enroll Step 2).
+                if (_assertionConsumed)
                 {
-                    failureStatus = HelloStatus.Error;
+                    failureStatus = HelloStatus.UserCancelled;
                     return false;
                 }
-                isPossessionTest = true;
+
+                if (approved.Purpose == ApprovalPurpose.Enroll)
+                {
+                    // R3/R4: possession test only immediately after Step 1 MakeCredential, for the exact new credential ID.
+                    if (!_makeCredentialCompleted
+                        || _pendingEnrolledCredentialId is null
+                        || allowedCredentialId is null
+                        || !allowedCredentialId.AsSpan().SequenceEqual(_pendingEnrolledCredentialId))
+                    {
+                        failureStatus = HelloStatus.Error;
+                        return false;
+                    }
+                    isPossessionTest = true;
+                }
             }
 
             long localRemainingMs = (long)Math.Floor((approved.ExpiresAtUtc - _clock()).TotalMilliseconds);
@@ -471,6 +503,9 @@ public sealed class HelloSessionCoordinator : IDisposable
                 failureStatus = HelloStatus.Timeout;
                 return false;
             }
+
+            if (!isMakeCredential)
+                _assertionConsumed = true;
 
             int boundedMs = (int)Math.Min(effective, 300_000);
             operation = new OperationState(requestId, isPossessionTest, boundedMs, loopToken);
@@ -493,21 +528,23 @@ public sealed class HelloSessionCoordinator : IDisposable
 
     private void CleanupOrphanCredential()
     {
+        byte[]? toDelete;
         lock (_gate)
-            CleanupOrphanCredentialLocked();
+            toDelete = TakeOrphanCredentialLocked();
+        TryDeleteSafe(toDelete);
     }
 
-    private void CleanupOrphanCredentialLocked()
+    private byte[]? TakeOrphanCredentialLocked()
     {
-        if (_pendingEnrolledCredentialId is { } credId)
-        {
-            _pendingEnrolledCredentialId = null;
-            TryDeleteSafe(credId);
-        }
+        byte[]? credId = _pendingEnrolledCredentialId;
+        _pendingEnrolledCredentialId = null;
+        return credId;
     }
 
-    private void TryDeleteSafe(byte[] credId)
+    private void TryDeleteSafe(byte[]? credId)
     {
+        if (credId is null || credId.Length == 0)
+            return;
         try
         {
             _provider.TryDeleteCredential(credId);

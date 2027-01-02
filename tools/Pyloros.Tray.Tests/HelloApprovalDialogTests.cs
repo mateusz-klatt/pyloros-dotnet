@@ -54,6 +54,15 @@ public sealed class HelloApprovalDialogTests
             Application.DoEvents();
             Assert.False(dialog.ApproveButtonFocused);
             Assert.False(dialog.ApproveButtonEnabled);
+            // U1: Enter/Space immediately after open is swallowed when nothing is focused.
+            Assert.True(dialog.InvokeProcessCmdKeyForTest(Keys.Enter));
+            Assert.True(dialog.InvokeProcessCmdKeyForTest(Keys.Space));
+
+            // Reject via keyboard MUST remain immediately usable even during the 1-second Approve guard.
+            dialog.FocusRejectForTest();
+            Assert.False(dialog.InvokeProcessCmdKeyForTest(Keys.Enter));
+            Assert.False(dialog.InvokeProcessCmdKeyForTest(Keys.Space));
+            dialog.ActiveControl = null;
 
             // U9: clicking Approve at +500ms does nothing.
             now = now.AddMilliseconds(500);

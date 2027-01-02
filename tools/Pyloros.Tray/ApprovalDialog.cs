@@ -311,6 +311,14 @@ internal sealed partial class ApprovalDialog : Form
 
     internal void RefreshApproveGuardForTest() => UpdateApproveGuard();
 
+    internal void FocusRejectForTest() => _rejectButton.Focus();
+
+    internal bool InvokeProcessCmdKeyForTest(Keys keyData)
+    {
+        Message m = default;
+        return ProcessCmdKey(ref m, keyData);
+    }
+
     public bool TryComputeDisplayedOperationDigest(out string? digestHex)
     {
         digestHex = null;
@@ -422,9 +430,11 @@ internal sealed partial class ApprovalDialog : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        // U1 / U9: block Enter or Space from invoking Approve while the guard is active or no button is focused.
+        // U1 / U9: block Enter or Space unless explicitly focused on Reject (always allowed)
+        // or on Approve after the 1-second anti-clickjacking guard has elapsed.
         if (_method == ApprovalMethod.Hello
             && (keyData == Keys.Enter || keyData == Keys.Return || keyData == Keys.Space)
+            && !_rejectButton.Focused
             && (!IsApproveGuardElapsed || _approveButton is null || !_approveButton.Focused))
         {
             return true;

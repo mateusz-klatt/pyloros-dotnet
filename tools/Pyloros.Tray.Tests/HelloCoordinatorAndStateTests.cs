@@ -200,6 +200,14 @@ public sealed class HelloCoordinatorAndStateTests
         Assert.Equal(sig, okRes.Signature);
         Assert.Equal(1, provider.AssertionCalls);
 
+        // U2/U3: a second GetAssertion on the same approved request ID MUST be refused (single-use Approve).
+        await pair.ProxyChannel.WriteFrameAsync(
+            new HelloGetAssertionFrame(2, 20_000, challenge, HelloPipeProtocol.DefaultRpId, HelloPipeProtocol.DefaultOrigin, credId),
+            cts.Token);
+        var replayRes = Assert.IsType<HelloAssertionResultFrame>(await pair.ProxyChannel.ReadFrameAsync(cts.Token));
+        Assert.Equal(HelloStatus.UserCancelled, replayRes.Status);
+        Assert.Equal(1, provider.AssertionCalls);
+
         await cts.CancelAsync();
         await loop;
     }
@@ -236,6 +244,14 @@ public sealed class HelloCoordinatorAndStateTests
         Assert.True(await coordinator.SendApproveAsync(enrollApproval, new byte[32], cts.Token));
         _ = await pair.ProxyChannel.ReadFrameAsync(cts.Token);
 
+        // Mismatched enrollment account in MakeCredential vs approved dialog is refused fail-closed.
+        await pair.ProxyChannel.WriteFrameAsync(
+            new HelloMakeCredentialFrame(7, 25_000, challenge, HelloPipeProtocol.DefaultRpId, HelloPipeProtocol.DefaultOrigin, userHandle, "mallory"),
+            cts.Token);
+        var wrongAcctRes = Assert.IsType<HelloCredentialResultFrame>(await pair.ProxyChannel.ReadFrameAsync(cts.Token));
+        Assert.Equal(HelloStatus.Error, wrongAcctRes.Status);
+        Assert.Equal(0, provider.MakeCredentialCalls);
+
         // Step 1: MakeCredential.
         await pair.ProxyChannel.WriteFrameAsync(
             new HelloMakeCredentialFrame(7, 25_000, challenge, HelloPipeProtocol.DefaultRpId, HelloPipeProtocol.DefaultOrigin, userHandle, "alice"),
@@ -262,6 +278,14 @@ public sealed class HelloCoordinatorAndStateTests
         Assert.Equal(7ul, testingNotifiedId);
         Assert.Single(provider.DeletedCredentials);
         Assert.Equal(credId, provider.DeletedCredentials[0]);
+
+        // U3: a replay Step 2 prompt after Step 2 is refused without calling Windows Hello again.
+        await pair.ProxyChannel.WriteFrameAsync(
+            new HelloGetAssertionFrame(7, 15_000, challenge, HelloPipeProtocol.DefaultRpId, HelloPipeProtocol.DefaultOrigin, credId),
+            cts.Token);
+        var replayStep2 = Assert.IsType<HelloAssertionResultFrame>(await pair.ProxyChannel.ReadFrameAsync(cts.Token));
+        Assert.Equal(HelloStatus.UserCancelled, replayStep2.Status);
+        Assert.Equal(1, provider.AssertionCalls);
 
         await cts.CancelAsync();
         await loop;
